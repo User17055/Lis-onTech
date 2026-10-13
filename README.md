@@ -201,6 +201,13 @@ depois que o visualizador aceita o trabalho de impressao.
 powershell -ExecutionPolicy Bypass -File .\scripts\install_grooming_task.ps1
 ```
 
+Em uma instalacao nova, o processo inteiro pode ser executado de uma vez:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install_grooming_agent.ps1 `
+  -PrinterName "NOME EXATO DA IMPRESSORA"
+```
+
 Os PDFs e estados diarios sao eliminados apos 48 horas. Um atendimento que
 chegue a uma etapa incerta de impressao e marcado para revisao manual em vez de
 ser reimpresso automaticamente.

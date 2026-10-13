@@ -57,6 +57,7 @@ $content = [IO.File]::ReadAllText($resolvedConfig)
 $content = Set-ConfigValue $content 'SIMPLESVET_GROOMING_PRINTER_NAME' $PrinterName
 $content = Set-ConfigValue $content 'SIMPLESVET_GROOMING_PDF_VIEWER' (Resolve-Path -LiteralPath $ViewerPath).Path
 $content = Set-ConfigValue $content 'SIMPLESVET_GROOMING_PRINT_ENABLED' '1'
+$content = Set-ConfigValue $content 'SIMPLESVET_GROOMING_ENABLED' '1'
 [IO.File]::WriteAllText($resolvedConfig, $content, [Text.UTF8Encoding]::new($false))
 
 Write-Output "IMPRESSORA_CONFIGURADA nome=`"$PrinterName`""
