@@ -40,8 +40,12 @@ const apiToken = required('API_BEARER_TOKEN');
 const outputDir = path.resolve(env('SIMPLESVET_GROOMING_PDF_DIR', path.join(root, 'storage', 'grooming-os')));
 const stateDir = path.join(outputDir, '.state');
 const retentionHours = Math.max(1, Number(env('SIMPLESVET_GROOMING_RETENTION_HOURS', '48')) || 48);
-const availableStatus = normalized(env('SIMPLESVET_GROOMING_AVAILABLE_STATUS', 'DISPONIVEL'));
-const documentName = env('SIMPLESVET_GROOMING_DOCUMENT_NAME', 'O.S BANHO E TOSA');
+const availableStatuses = env('SIMPLESVET_GROOMING_AVAILABLE_STATUSES', 'AGENDADO,CONFIRMADO')
+  .split(',').map(normalized).filter(Boolean);
+const areaName = normalized(env('SIMPLESVET_GROOMING_AREA_NAME', 'BANHO E TOSA'));
+const documentName = env('SIMPLESVET_GROOMING_DOCUMENT_NAME', 'O.S. BANHO E TOSA');
+const printEnabled = env('SIMPLESVET_GROOMING_PRINT_ENABLED', '1') === '1';
+const maxItems = Math.max(0, Number(env('SIMPLESVET_GROOMING_MAX_ITEMS', '0')) || 0);
 const maxWaitMinutes = Math.max(5, Number(env('SIMPLESVET_GROOMING_MAX_WAIT_MINUTES', '180')) || 180);
 const pollSeconds = Math.max(5, Number(env('SIMPLESVET_GROOMING_POLL_SECONDS', '15')) || 15);
 const runDay = new Intl.DateTimeFormat('sv-SE', {
@@ -115,11 +119,11 @@ async function purgeOldFiles() {
 async function login(page, account) {
   await page.goto(required('SIMPLESVET_LOGIN_URL'), { waitUntil: 'domcontentloaded', timeout: 90000 });
   if (page.url().includes('/login/')) {
-    await page.locator(env('SIMPLESVET_USERNAME_SELECTOR', 'input[name="usuario"], input[name="username"], input[type="email"]')).first().fill(account.username);
-    await page.locator(env('SIMPLESVET_PASSWORD_SELECTOR', 'input[name="senha"], input[name="password"], input[type="password"]')).first().fill(account.password);
+    await page.locator(env('SIMPLESVET_USERNAME_SELECTOR', '#l_usu_var_email, input[name="usuario"], input[name="username"], input[type="email"]')).first().fill(account.username);
+    await page.locator(env('SIMPLESVET_PASSWORD_SELECTOR', '#l_usu_var_senha, input[name="senha"], input[name="password"], input[type="password"]')).first().fill(account.password);
     const submit = env('SIMPLESVET_SUBMIT_SELECTOR');
     if (submit) await page.locator(submit).first().click();
-    else await page.getByRole('button', { name: /entrar|acessar|login/i }).first().click();
+    else await page.locator('#btn_login').or(page.getByRole('button', { name: /entrar|acessar|login/i })).first().click();
     await page.waitForURL((url) => !url.pathname.startsWith('/login/'), { timeout: 60000 });
   }
   if (account.unit_name) {
@@ -154,7 +158,7 @@ async function stampPdf(source, destination, professional) {
   const firstPage = document.getPages()[0];
   const size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '18')) || 18);
   const x = Math.max(0, Number(env('SIMPLESVET_GROOMING_NAME_X', '36')) || 36);
-  const top = Math.max(0, Number(env('SIMPLESVET_GROOMING_NAME_TOP', '28')) || 28);
+  const top = Math.max(0, Number(env('SIMPLESVET_GROOMING_NAME_TOP', '5')) || 5);
   firstPage.drawText(professional, {
     x, y: Math.max(0, firstPage.getHeight() - top - size), size, font, color: rgb(0.08, 0.08, 0.08),
   });
@@ -228,13 +232,16 @@ async function processAppointment(page, professional, card, key, state) {
     if (openSelector) await card.locator(openSelector).first().click();
     else await card.click();
 
+    const servicePriceSelector = required('SIMPLESVET_GROOMING_SERVICE_PRICE_SELECTOR');
+    await page.locator(servicePriceSelector).first().waitFor({ state: 'visible', timeout: 30000 });
+
     const assignedProfessionalSelector = env('SIMPLESVET_GROOMING_ASSIGNED_PROFESSIONAL_SELECTOR');
     if (assignedProfessionalSelector) {
       const assigned = clean(await page.locator(assignedProfessionalSelector).first().textContent());
       if (assigned) professional = assigned;
     }
 
-    const prices = await page.locator(required('SIMPLESVET_GROOMING_SERVICE_PRICE_SELECTOR')).allTextContents();
+    const prices = await page.locator(servicePriceSelector).allTextContents();
     if (!prices.length) throw new Error('Nenhum valor de servico encontrado na ficha');
     const values = prices.map(parseMoney);
     if (values.some((value) => !Number.isFinite(value))) throw new Error(`Valor de servico invalido: ${prices.join(', ')}`);
@@ -248,13 +255,16 @@ async function processAppointment(page, professional, card, key, state) {
       await page.waitForTimeout(1500);
     }
 
+    const clientPopupPromise = page.waitForEvent('popup', { timeout: 30000 });
     await page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first().click();
-    await page.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first()
+    const clientPage = await clientPopupPromise;
+    await clientPage.waitForLoadState('domcontentloaded', { timeout: 60000 });
+    await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first()
       .waitFor({ state: 'visible', timeout: 60000 });
-    await page.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first().click();
-    await selectDocument(page);
-    const pdfPromise = captureGeneratedPdf(page);
-    await page.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first().click();
+    await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first().click();
+    await selectDocument(clientPage);
+    const pdfPromise = captureGeneratedPdf(clientPage);
+    await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first().click();
     const pdfBytes = await pdfPromise;
 
     const suffix = randomUUID().slice(0, 8);
@@ -268,12 +278,15 @@ async function processAppointment(page, professional, card, key, state) {
       await fsp.unlink(source).catch(() => undefined);
     }
 
-    state.appointments[key] = { ...state.appointments[key], status: 'printing', pdf: destination };
+    state.appointments[key] = { ...state.appointments[key], status: printEnabled ? 'printing' : 'generated', pdf: destination };
     await saveState(state);
-    await printPdf(destination);
-    state.appointments[key] = { ...state.appointments[key], status: 'printed', completed_at: new Date().toISOString() };
-    await saveState(state);
-    console.log(`OS_BANHO_TOSA_OK profissional="${professional}" arquivo="${path.basename(destination)}"`);
+    if (printEnabled) {
+      await printPdf(destination);
+      state.appointments[key] = { ...state.appointments[key], status: 'printed', completed_at: new Date().toISOString() };
+      await saveState(state);
+    }
+    console.log(`OS_BANHO_TOSA_OK profissional="${professional}" arquivo="${path.basename(destination)}" impresso=${printEnabled}`);
+    await clientPage.close().catch(() => undefined);
     await closeAppointment(page);
   } catch (error) {
     state.appointments[key] = {
@@ -289,12 +302,21 @@ async function findNext(page, state) {
   const columns = page.locator(required('SIMPLESVET_GROOMING_COLUMN_SELECTOR'));
   for (let columnIndex = 0; columnIndex < await columns.count(); columnIndex++) {
     const column = columns.nth(columnIndex);
+    const areaSelector = env('SIMPLESVET_GROOMING_AREA_SELECTOR');
+    if (areaSelector) {
+      const area = normalized(await column.locator(areaSelector).first().textContent().catch(() => ''));
+      if (area !== areaName) continue;
+    }
     const professional = clean(await column.locator(required('SIMPLESVET_GROOMING_PROFESSIONAL_NAME_SELECTOR')).first().textContent());
     const cards = column.locator(required('SIMPLESVET_GROOMING_APPOINTMENT_SELECTOR'));
     for (let cardIndex = 0; cardIndex < await cards.count(); cardIndex++) {
       const card = cards.nth(cardIndex);
-      const status = normalized(await card.locator(required('SIMPLESVET_GROOMING_STATUS_SELECTOR')).first().textContent());
-      if (status !== availableStatus) continue;
+      const statusSelector = env('SIMPLESVET_GROOMING_STATUS_SELECTOR');
+      const classNames = normalized(await card.getAttribute('class') || '').split(' ');
+      const status = statusSelector
+        ? normalized(await card.locator(statusSelector).first().textContent())
+        : availableStatuses.find((candidate) => classNames.includes(candidate));
+      if (!availableStatuses.some((candidate) => status === candidate || classNames.includes(candidate))) continue;
       const identityAttribute = env('SIMPLESVET_GROOMING_APPOINTMENT_ID_ATTRIBUTE', 'data-id');
       const identity = await card.getAttribute(identityAttribute) || clean(await card.innerText());
       const key = createHash('sha256').update(`${runDay}|${professional}|${identity}`).digest('hex');
@@ -321,7 +343,11 @@ try {
 
   const remoteConfig = await api({ action: 'config' });
   if (!remoteConfig.configured || !remoteConfig.settings) throw new Error('Conta Bot Chico nao configurada no painel');
-  browser = await chromium.launch({ headless: false, args: ['--kiosk-printing'] });
+  browser = await chromium.launch({
+    headless: false,
+    channel: env('SIMPLESVET_GROOMING_BROWSER_CHANNEL', 'chrome'),
+    args: ['--kiosk-printing'],
+  });
   const context = await browser.newContext({ locale: 'pt-BR', acceptDownloads: true });
   const page = await context.newPage();
   await login(page, remoteConfig.settings);
@@ -339,6 +365,7 @@ try {
     await processAppointment(page, next.professional, next.card, next.key, state);
     processed++;
     await api({ action: 'grooming_heartbeat', lease_token: leaseToken });
+    if (maxItems && processed >= maxItems) break;
   }
   completed = true;
   console.log(`OS_BANHO_TOSA_FINALIZADA total=${processed}`);

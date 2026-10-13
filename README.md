@@ -174,7 +174,6 @@ SumatraPDF para impressao silenciosa (recomendado), teste com
 ```powershell
 cd .\rpa
 npm install
-npx playwright install chromium
 cd ..
 ```
 
