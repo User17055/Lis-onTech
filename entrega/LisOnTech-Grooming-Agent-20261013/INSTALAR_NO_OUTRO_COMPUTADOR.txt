@@ -1,0 +1,22 @@
+LIS-ONTECH - AGENTE DE O.S. BANHO E TOSA
+
+1. Extraia a pasta em C:\LisOnTech.
+2. Instale o Node.js LTS: https://nodejs.org/
+3. Instale o SumatraPDF: https://www.sumatrapdfreader.org/
+4. Confirme que a impressora esta instalada no Windows.
+5. Abra o PowerShell dentro da pasta C:\LisOnTech.
+6. Para ver os nomes das impressoras, execute:
+
+   powershell -ExecutionPolicy Bypass -File .\scripts\list_printers.ps1
+
+7. Instale o agente usando o nome exato da impressora:
+
+   powershell -ExecutionPolicy Bypass -File .\scripts\install_grooming_agent.ps1 -PrinterName "NOME EXATO DA IMPRESSORA"
+
+Para imprimir um PDF de teste durante a instalacao, acrescente:
+
+   -TestPdfPath "C:\caminho\arquivo.pdf"
+
+O agente sera executado diariamente as 05:00. O computador deve permanecer
+ligado e o usuario do Windows deve continuar conectado para o navegador e a
+impressora funcionarem.
