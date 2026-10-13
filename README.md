@@ -167,6 +167,10 @@ de finalizar com `OK` ela libera a conta; o worker do caixa retoma e processa o
 acumulado em ordem. Se o computador cair, a reserva expira automaticamente para
 nao manter o caixa bloqueado.
 
+Para uma instalacao sem comandos, extraia o pacote no computador da loja e abra
+`INICIAR_INSTALACAO.vbs`. A janela permite escolher a impressora, instalar as
+dependencias, ativar o horario das 05:00 e imprimir uma pagina de teste.
+
 Configure os campos `SIMPLESVET_GROOMING_*` em `secure/config.env`, instale o
 SumatraPDF para impressao silenciosa (recomendado), teste com
 `npm run grooming-os` dentro de `rpa` e depois instale o agendamento diario:
