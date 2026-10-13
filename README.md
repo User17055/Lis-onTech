@@ -123,10 +123,10 @@ forma de recebimento, caixa e confirmacao de sucesso. Valide primeiro com
 SIMPLESVET_SALES_ENABLED=1
 ```
 
-Cadastre a conta exclusiva do bot em **Configuracoes > Conta do bot de
-pagamentos**. Usuario e senha ficam criptografados e separados da conta usada
-pelo sincronizador de marcacoes. O worker de vendas nao inicia se esse acesso
-nao estiver configurado no painel.
+Cadastre a conta Bot Chico em **Configuracoes > Conta Bot Chico**. Usuario e
+senha ficam criptografados e separados da conta usada pelo sincronizador de
+marcacoes. O worker de vendas e a rotina de O.S. compartilham esse acesso por
+meio do coordenador, sem abrir duas sessoes ao mesmo tempo.
 
 Cada venda recebe obrigatoriamente a observacao `VINDI #<bill_id>`. Antes de
 salvar, o worker compara o total montado no SimplesVet com o total dos itens
@@ -152,3 +152,36 @@ Quando uma fatura mistura itens vinculados e ignorados, somente os vinculados e
 seus valores entram na venda. O worker usa um caixa que ja esteja aberto e envia
 a tarefa para revisao manual se nao encontrar nenhum, sem tentar abrir um caixa
 por conta propria.
+
+## O.S. de Banho e Tosa
+
+A rotina `rpa/simplesvet-grooming-os.js` roda no computador Windows conectado a
+impressora. As 05:00 ela solicita uso exclusivo da mesma conta Bot Chico usada
+nas baixas. O caixa nao e interrompido: ele conclui a venda em andamento e todos
+os pagamentos que ja estavam na fila no momento da solicitacao. Pagamentos que
+chegarem depois do ponto de corte continuam sendo gravados, mas aguardam.
+
+Quando a fila anterior ao corte estiver vazia, a rotina percorre a agenda do
+dia, gera as O.S., grava o nome do profissional no PDF e imprime. Somente depois
+de finalizar com `OK` ela libera a conta; o worker do caixa retoma e processa o
+acumulado em ordem. Se o computador cair, a reserva expira automaticamente para
+nao manter o caixa bloqueado.
+
+Configure os campos `SIMPLESVET_GROOMING_*` em `secure/config.env`, instale o
+SumatraPDF para impressao silenciosa (recomendado), teste com
+`npm run grooming-os` dentro de `rpa` e depois instale o agendamento diario:
+
+```powershell
+cd .\rpa
+npm install
+npx playwright install chromium
+cd ..
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install_grooming_task.ps1
+```
+
+Os PDFs e estados diarios sao eliminados apos 48 horas. Um atendimento que
+chegue a uma etapa incerta de impressao e marcado para revisao manual em vez de
+ser reimpresso automaticamente.

@@ -384,14 +384,22 @@ async function openSalesSession() {
 try {
   const remoteConfig = await queueRequest({ action: 'config' });
   if (!remoteConfig.configured || !remoteConfig.settings) {
-    throw new Error('Conta exclusiva do SimplesVet nao configurada no painel Lis-onTech');
+    throw new Error('Conta Bot Chico nao configurada no painel Lis-onTech');
   }
   salesAccount = remoteConfig.settings;
-  for (let index = 0; index < batchSize; index++) {
+  let runLimit = batchSize;
+  for (let index = 0; index < runLimit; index++) {
     // Reserva apenas uma tarefa. As demais continuam na fila ate a venda atual terminar.
     const claimed = await queueRequest({ action: 'claim', limit: 1 });
+    // Quando a rotina das 05:00 esta esperando, esvazia todo o lote anterior
+    // ao ponto de corte sem aguardar a proxima passagem do cron.
+    if (claimed.coordinator === 'draining_sales') runLimit = Math.max(runLimit, 500);
     const job = Array.isArray(claimed.jobs) ? claimed.jobs[0] : null;
-    if (!job) break;
+    if (!job) {
+      if (claimed.paused_by === 'grooming') console.log('VENDAS_SV aguardando rotina de O.S. Banho e Tosa');
+      else if (claimed.coordinator === 'draining_sales') console.log('VENDAS_SV fila anterior ao corte das 05:00 concluida');
+      break;
+    }
     processed++;
 
     try {

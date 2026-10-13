@@ -23,6 +23,99 @@ $action = strtolower(trim((string)($body['action'] ?? '')));
 $maxAttempts = max(1, min(20, (int)cfg($cfg, 'SIMPLESVET_SALES_MAX_ATTEMPTS', '5')));
 
 try {
+    if (in_array($action, ['grooming_request', 'grooming_heartbeat', 'grooming_release', 'coordinator_status'], true)) {
+        $leaseSeconds = max(120, min(1800, (int)cfg($cfg, 'SIMPLESVET_GROOMING_LEASE_SECONDS', '600')));
+        $pdo->beginTransaction();
+        $coordinator = $pdo->query("SELECT * FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
+            ->fetch(PDO::FETCH_ASSOC);
+
+        if (($coordinator['mode'] ?? 'normal') === 'grooming'
+            && !empty($coordinator['lease_until'])
+            && strtotime((string)$coordinator['lease_until']) < time()) {
+            $pdo->exec("UPDATE simplesvet_account_coordinator
+                           SET mode='normal', grooming_requested_at=NULL, sales_cutoff_at=NULL,
+                               lease_token=NULL, lease_until=NULL
+                         WHERE id=1");
+            $coordinator = $pdo->query("SELECT * FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
+                ->fetch(PDO::FETCH_ASSOC);
+        }
+
+        if ($action === 'grooming_request') {
+            if (($coordinator['mode'] ?? 'normal') === 'normal') {
+                $pdo->exec("UPDATE simplesvet_account_coordinator
+                               SET mode='draining_sales', grooming_requested_at=NOW(), sales_cutoff_at=NOW(),
+                                   lease_token=NULL, lease_until=NULL
+                             WHERE id=1");
+                $coordinator = $pdo->query("SELECT * FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
+                    ->fetch(PDO::FETCH_ASSOC);
+            }
+
+            if (($coordinator['mode'] ?? '') === 'draining_sales') {
+                $cutoff = (string)$coordinator['sales_cutoff_at'];
+                $activeStmt = $pdo->query("SELECT COUNT(*) FROM simplesvet_sale_jobs
+                                            WHERE status IN ('processing','awaiting_receipt')");
+                $active = (int)$activeStmt->fetchColumn();
+                $queuedStmt = $pdo->prepare("SELECT COUNT(*) FROM simplesvet_sale_jobs
+                                              WHERE status IN ('pending','retry')
+                                                AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+                                                AND (paid_at IS NULL OR paid_at <= ?)");
+                $queuedStmt->execute([$cutoff]);
+                $queued = (int)$queuedStmt->fetchColumn();
+                if ($active === 0 && $queued === 0) {
+                    $token = svSalesUuid();
+                    $leaseUntil = date('Y-m-d H:i:s', time() + $leaseSeconds);
+                    $stmt = $pdo->prepare("UPDATE simplesvet_account_coordinator
+                                             SET mode='grooming', lease_token=?, lease_until=?
+                                           WHERE id=1 AND mode='draining_sales'");
+                    $stmt->execute([$token, $leaseUntil]);
+                    $pdo->commit();
+                    apiOut(['ok' => true, 'state' => 'acquired', 'lease_token' => $token,
+                        'lease_seconds' => $leaseSeconds]);
+                }
+                $pdo->commit();
+                apiOut(['ok' => true, 'state' => 'waiting_sales', 'active' => $active, 'queued' => $queued]);
+            }
+
+            $pdo->commit();
+            apiOut(['ok' => true, 'state' => 'busy']);
+        }
+
+        $providedToken = trim((string)($body['lease_token'] ?? ''));
+        if ($action === 'grooming_heartbeat') {
+            if (($coordinator['mode'] ?? '') !== 'grooming'
+                || $providedToken === ''
+                || !hash_equals((string)($coordinator['lease_token'] ?? ''), $providedToken)) {
+                $pdo->rollBack();
+                apiOut(['ok' => false, 'error' => 'Reserva da conta expirada ou invalida'], 409);
+            }
+            $leaseUntil = date('Y-m-d H:i:s', time() + $leaseSeconds);
+            $stmt = $pdo->prepare("UPDATE simplesvet_account_coordinator SET lease_until=? WHERE id=1");
+            $stmt->execute([$leaseUntil]);
+            $pdo->commit();
+            apiOut(['ok' => true, 'state' => 'grooming', 'lease_seconds' => $leaseSeconds]);
+        }
+
+        if ($action === 'grooming_release') {
+            if (($coordinator['mode'] ?? '') !== 'grooming'
+                || $providedToken === ''
+                || !hash_equals((string)($coordinator['lease_token'] ?? ''), $providedToken)) {
+                $pdo->rollBack();
+                apiOut(['ok' => false, 'error' => 'Reserva da conta expirada ou invalida'], 409);
+            }
+            $pdo->exec("UPDATE simplesvet_account_coordinator
+                           SET mode='normal', grooming_requested_at=NULL, sales_cutoff_at=NULL,
+                               lease_token=NULL, lease_until=NULL
+                         WHERE id=1");
+            $pdo->commit();
+            apiOut(['ok' => true, 'state' => 'normal']);
+        }
+
+        $pdo->commit();
+        apiOut(['ok' => true, 'state' => (string)($coordinator['mode'] ?? 'normal'),
+            'requested_at' => $coordinator['grooming_requested_at'] ?? null,
+            'cutoff_at' => $coordinator['sales_cutoff_at'] ?? null]);
+    }
+
     if ($action === 'config') {
         $settings = svSalesGetSettings($pdo, $cfg);
         apiOut([
@@ -65,6 +158,23 @@ try {
         $limit = max(1, min(20, (int)($body['limit'] ?? 5)));
         $leaseToken = svSalesUuid();
         $pdo->beginTransaction();
+        $coordinator = $pdo->query("SELECT mode, sales_cutoff_at, lease_until
+                                      FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
+            ->fetch(PDO::FETCH_ASSOC);
+        if (($coordinator['mode'] ?? 'normal') === 'grooming'
+            && !empty($coordinator['lease_until'])
+            && strtotime((string)$coordinator['lease_until']) < time()) {
+            $pdo->exec("UPDATE simplesvet_account_coordinator
+                           SET mode='normal', grooming_requested_at=NULL, sales_cutoff_at=NULL,
+                               lease_token=NULL, lease_until=NULL
+                         WHERE id=1");
+            $coordinator['mode'] = 'normal';
+            $coordinator['sales_cutoff_at'] = null;
+        }
+        if (($coordinator['mode'] ?? 'normal') === 'grooming') {
+            $pdo->commit();
+            apiOut(['ok' => true, 'jobs' => [], 'paused_by' => 'grooming']);
+        }
         // Uma queda pode ocorrer depois de a venda ter sido criada no SimplesVet.
         // Por seguranca, tarefa abandonada nunca volta automaticamente para criacao.
         $pdo->exec("
@@ -74,11 +184,15 @@ try {
                    lease_token=NULL, leased_at=NULL, next_attempt_at=NULL
              WHERE status='processing' AND leased_at < DATE_SUB(NOW(), INTERVAL 20 MINUTE)
         ");
+        $cutoffSql = ($coordinator['mode'] ?? 'normal') === 'draining_sales'
+            ? " AND (paid_at IS NULL OR paid_at <= " . $pdo->quote((string)$coordinator['sales_cutoff_at']) . ")"
+            : '';
         $stmt = $pdo->prepare("
             SELECT id, source_payload
               FROM simplesvet_sale_jobs
              WHERE status IN ('pending','retry')
                AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+               {$cutoffSql}
              ORDER BY paid_at ASC, id ASC
              LIMIT {$limit}
              FOR UPDATE
@@ -135,7 +249,8 @@ try {
             }
             unset($job);
         }
-        apiOut(['ok' => true, 'jobs' => $jobs]);
+        apiOut(['ok' => true, 'jobs' => $jobs,
+            'coordinator' => (string)($coordinator['mode'] ?? 'normal')]);
     }
 
     if (!in_array($action, ['checkpoint', 'complete', 'fail'], true)) {

@@ -59,6 +59,22 @@ function svSalesEnsureTables(PDO $pdo): void
             PRIMARY KEY (id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS simplesvet_account_coordinator (
+            id TINYINT UNSIGNED NOT NULL,
+            mode VARCHAR(24) NOT NULL DEFAULT 'normal',
+            grooming_requested_at DATETIME NULL,
+            sales_cutoff_at DATETIME NULL,
+            lease_token CHAR(36) NULL,
+            lease_until DATETIME NULL,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+    $pdo->exec("
+        INSERT IGNORE INTO simplesvet_account_coordinator (id, mode)
+        VALUES (1, 'normal')
+    ");
 }
 
 function svSalesSettingsKey(array $cfg): string
