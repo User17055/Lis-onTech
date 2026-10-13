@@ -50,17 +50,26 @@ const runDay = new Intl.DateTimeFormat('sv-SE', {
 const stateFile = path.join(stateDir, `${runDay}.json`);
 
 async function api(body) {
-  const response = await fetch(queueUrl, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': apiToken },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(40000),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || result.ok !== true) {
-    throw new Error(`Coordenador SimplesVet HTTP ${response.status}: ${clean(result.error || 'resposta invalida')}`);
+  let lastError;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const response = await fetch(queueUrl, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': apiToken },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(40000),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.ok !== true) {
+        throw new Error(`Coordenador SimplesVet HTTP ${response.status}: ${clean(result.error || 'resposta invalida')}`);
+      }
+      return result;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 4) await sleep(attempt * 2000);
+    }
   }
-  return result;
+  throw lastError;
 }
 
 async function acquireAccount() {

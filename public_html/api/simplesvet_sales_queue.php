@@ -25,13 +25,15 @@ $maxAttempts = max(1, min(20, (int)cfg($cfg, 'SIMPLESVET_SALES_MAX_ATTEMPTS', '5
 try {
     if (in_array($action, ['grooming_request', 'grooming_heartbeat', 'grooming_release', 'coordinator_status'], true)) {
         $leaseSeconds = max(120, min(1800, (int)cfg($cfg, 'SIMPLESVET_GROOMING_LEASE_SECONDS', '600')));
+        $waitingLeaseSeconds = max(30, min(180, (int)cfg($cfg, 'SIMPLESVET_GROOMING_WAITING_LEASE_SECONDS', '90')));
         $pdo->beginTransaction();
         $coordinator = $pdo->query("SELECT * FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
             ->fetch(PDO::FETCH_ASSOC);
 
-        if (($coordinator['mode'] ?? 'normal') === 'grooming'
-            && !empty($coordinator['lease_until'])
-            && strtotime((string)$coordinator['lease_until']) < time()) {
+        $coordinatorMode = (string)($coordinator['mode'] ?? 'normal');
+        $leaseExpired = empty($coordinator['lease_until'])
+            || strtotime((string)$coordinator['lease_until']) < time();
+        if (in_array($coordinatorMode, ['draining_sales', 'grooming'], true) && $leaseExpired) {
             $pdo->exec("UPDATE simplesvet_account_coordinator
                            SET mode='normal', grooming_requested_at=NULL, sales_cutoff_at=NULL,
                                lease_token=NULL, lease_until=NULL
@@ -42,18 +44,24 @@ try {
 
         if ($action === 'grooming_request') {
             if (($coordinator['mode'] ?? 'normal') === 'normal') {
-                $pdo->exec("UPDATE simplesvet_account_coordinator
+                $waitingUntil = date('Y-m-d H:i:s', time() + $waitingLeaseSeconds);
+                $stmt = $pdo->prepare("UPDATE simplesvet_account_coordinator
                                SET mode='draining_sales', grooming_requested_at=NOW(), sales_cutoff_at=NOW(),
-                                   lease_token=NULL, lease_until=NULL
+                                   lease_token=NULL, lease_until=?
                              WHERE id=1");
+                $stmt->execute([$waitingUntil]);
                 $coordinator = $pdo->query("SELECT * FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
                     ->fetch(PDO::FETCH_ASSOC);
             }
 
             if (($coordinator['mode'] ?? '') === 'draining_sales') {
+                $waitingUntil = date('Y-m-d H:i:s', time() + $waitingLeaseSeconds);
+                $refresh = $pdo->prepare("UPDATE simplesvet_account_coordinator SET lease_until=? WHERE id=1");
+                $refresh->execute([$waitingUntil]);
                 $cutoff = (string)$coordinator['sales_cutoff_at'];
                 $activeStmt = $pdo->query("SELECT COUNT(*) FROM simplesvet_sale_jobs
-                                            WHERE status IN ('processing','awaiting_receipt')");
+                                            WHERE status IN ('processing','awaiting_receipt')
+                                              AND leased_at >= DATE_SUB(NOW(), INTERVAL 20 MINUTE)");
                 $active = (int)$activeStmt->fetchColumn();
                 $queuedStmt = $pdo->prepare("SELECT COUNT(*) FROM simplesvet_sale_jobs
                                               WHERE status IN ('pending','retry')
@@ -161,9 +169,10 @@ try {
         $coordinator = $pdo->query("SELECT mode, sales_cutoff_at, lease_until
                                       FROM simplesvet_account_coordinator WHERE id=1 FOR UPDATE")
             ->fetch(PDO::FETCH_ASSOC);
-        if (($coordinator['mode'] ?? 'normal') === 'grooming'
-            && !empty($coordinator['lease_until'])
-            && strtotime((string)$coordinator['lease_until']) < time()) {
+        $coordinatorMode = (string)($coordinator['mode'] ?? 'normal');
+        $leaseExpired = empty($coordinator['lease_until'])
+            || strtotime((string)$coordinator['lease_until']) < time();
+        if (in_array($coordinatorMode, ['draining_sales', 'grooming'], true) && $leaseExpired) {
             $pdo->exec("UPDATE simplesvet_account_coordinator
                            SET mode='normal', grooming_requested_at=NULL, sales_cutoff_at=NULL,
                                lease_token=NULL, lease_until=NULL
