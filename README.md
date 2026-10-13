@@ -177,6 +177,26 @@ npm install
 cd ..
 ```
 
+No computador da loja, liste as impressoras instaladas e configure a ponte de
+impressao. Sem `-PrinterName`, a configuracao usa a impressora padrao do Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\list_printers.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\configure_grooming_printer.ps1
+```
+
+Para imprimir um PDF de teste durante a configuracao:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\configure_grooming_printer.ps1 `
+  -PrinterName "NOME EXATO DA IMPRESSORA" `
+  -TestPdfPath "C:\caminho\teste.pdf"
+```
+
+O configurador valida a impressora, encontra o SumatraPDF, grava a configuracao
+local e habilita o envio silencioso. O worker so registra uma O.S. como impressa
+depois que o visualizador aceita o trabalho de impressao.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install_grooming_task.ps1
 ```
