@@ -124,8 +124,12 @@ async function purgeOldFiles() {
 async function login(page, account) {
   await page.goto(required('SIMPLESVET_LOGIN_URL'), { waitUntil: 'domcontentloaded', timeout: 90000 });
   if (page.url().includes('/login/')) {
-    await page.locator(env('SIMPLESVET_USERNAME_SELECTOR', '#l_usu_var_email, input[name="usuario"], input[name="username"], input[type="email"]')).first().fill(account.username);
-    await page.locator(env('SIMPLESVET_PASSWORD_SELECTOR', '#l_usu_var_senha, input[name="senha"], input[name="password"], input[type="password"]')).first().fill(account.password);
+    const usernameSelector = env('SIMPLESVET_USERNAME_SELECTOR')
+      || '#l_usu_var_email, input[name="usuario"], input[name="username"], input[type="email"]';
+    const passwordSelector = env('SIMPLESVET_PASSWORD_SELECTOR')
+      || '#l_usu_var_senha, input[name="senha"], input[name="password"], input[type="password"]';
+    await page.locator(usernameSelector).first().fill(account.username);
+    await page.locator(passwordSelector).first().fill(account.password);
     const submit = env('SIMPLESVET_SUBMIT_SELECTOR');
     if (submit) await page.locator(submit).first().click();
     else await page.locator('#btn_login').or(page.getByRole('button', { name: /entrar|acessar|login/i })).first().click();
