@@ -43,6 +43,8 @@ const retentionHours = Math.max(1, Number(env('SIMPLESVET_GROOMING_RETENTION_HOU
 const availableStatuses = env('SIMPLESVET_GROOMING_AVAILABLE_STATUSES', 'AGENDADO,CONFIRMADO')
   .split(',').map(normalized).filter(Boolean);
 const areaName = normalized(env('SIMPLESVET_GROOMING_AREA_NAME', 'BANHO E TOSA'));
+const excludedProfessionals = env('SIMPLESVET_GROOMING_EXCLUDED_PROFESSIONALS', 'CIRURGIA,CIRURGIAS,ATENDIMENTO 24,ATENDIMENTO 24HS')
+  .split(',').map(normalized).filter(Boolean);
 const documentName = env('SIMPLESVET_GROOMING_DOCUMENT_NAME', 'O.S. BANHO E TOSA');
 const printEnabled = env('SIMPLESVET_GROOMING_PRINT_ENABLED', '1') === '1';
 const maxItems = Math.max(0, Number(env('SIMPLESVET_GROOMING_MAX_ITEMS', '0')) || 0);
@@ -339,6 +341,11 @@ async function findNext(page, state) {
       if (area !== areaName) continue;
     }
     const professional = clean(await column.locator(required('SIMPLESVET_GROOMING_PROFESSIONAL_NAME_SELECTOR')).first().textContent());
+    const normalizedProfessional = normalized(professional);
+    if (excludedProfessionals.some((excluded) => normalizedProfessional === excluded || normalizedProfessional.includes(excluded))) {
+      console.log(`OS_BANHO_TOSA coluna ignorada profissional="${professional}"`);
+      continue;
+    }
     const cards = column.locator(required('SIMPLESVET_GROOMING_APPOINTMENT_SELECTOR'));
     for (let cardIndex = 0; cardIndex < await cards.count(); cardIndex++) {
       const card = cards.nth(cardIndex);
