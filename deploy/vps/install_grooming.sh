@@ -14,7 +14,7 @@ chmod 700 "$ROOT_DIR/storage/grooming-os"
 
 apt-get install -y -qq fonts-comic-neue
 cd "$ROOT_DIR/rpa"
-npm install --save-exact pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1 --omit=dev
+npm install --save-exact pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1 pdfjs-dist@6.4.299 --omit=dev
 
 while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" ]] && continue

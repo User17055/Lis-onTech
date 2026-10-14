@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -7,9 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import fontkit from '@pdf-lib/fontkit';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chromium } from 'playwright';
+import { stampGroomingPdf } from './grooming-pdf.js';
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -157,27 +155,19 @@ function parseMoney(value) {
 }
 
 async function stampPdf(source, destination, professional) {
-  const document = await PDFDocument.load(await fsp.readFile(source));
-  document.registerFontkit(fontkit);
   const configuredFont = env('SIMPLESVET_GROOMING_FONT_PATH', 'C:\\Windows\\Fonts\\segoepr.ttf');
-  const font = configuredFont && fs.existsSync(configuredFont)
-    ? await document.embedFont(await fsp.readFile(configuredFont))
-    : await document.embedFont(StandardFonts.TimesRomanItalic);
-  const firstPage = document.getPages()[0];
-  const rawFirstName = clean(professional).split(/\s+/)[0] || 'Tosadora';
-  const signatureName = rawFirstName.charAt(0).toLocaleUpperCase('pt-BR')
-    + rawFirstName.slice(1).toLocaleLowerCase('pt-BR');
-  let size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '20')) || 20);
-  const maxWidth = Math.max(100, Number(env('SIMPLESVET_GROOMING_SIGNATURE_MAX_WIDTH', '190')) || 190);
-  const naturalWidth = font.widthOfTextAtSize(signatureName, size);
-  if (naturalWidth > maxWidth) size = Math.max(10, size * (maxWidth / naturalWidth));
-  const textWidth = font.widthOfTextAtSize(signatureName, size);
-  const x = Math.max(0, (firstPage.getWidth() - textWidth) / 2);
-  const y = Math.max(0, Number(env('SIMPLESVET_GROOMING_SIGNATURE_Y', '326')) || 326);
-  firstPage.drawText(signatureName, {
-    x, y, size, font, color: rgb(0.08, 0.08, 0.08),
+  const result = await stampGroomingPdf({
+    source,
+    destination,
+    professional,
+    fontPath: configuredFont,
+    fontSize: env('SIMPLESVET_GROOMING_FONT_SIZE', '20'),
+    maxWidth: env('SIMPLESVET_GROOMING_SIGNATURE_MAX_WIDTH', '190'),
+    fallbackY: env('SIMPLESVET_GROOMING_SIGNATURE_Y', '326'),
+    offsetY: env('SIMPLESVET_GROOMING_SIGNATURE_OFFSET_Y', '12'),
+    label: env('SIMPLESVET_GROOMING_SIGNATURE_LABEL', 'TOSADORA'),
   });
-  await fsp.writeFile(destination, await document.save());
+  if (!result.anchorFound) console.warn('OS_BANHO_TOSA aviso: texto TOSADORA nao localizado; usando posicao de reserva');
 }
 
 async function printPdf(pdfPath) {
@@ -246,6 +236,59 @@ async function captureGeneratedPdf(page) {
   return body;
 }
 
+async function capturePrimaryCommandPdf(page) {
+  await page.locator(required('SIMPLESVET_GROOMING_PRIMARY_PRINT_SELECTOR')).first().click();
+  const confirmSelector = env('SIMPLESVET_GROOMING_PRIMARY_CONFIRM_SELECTOR') || '#imprimir-opcoes-btn';
+  const confirm = page.locator(confirmSelector).first();
+  await confirm.waitFor({ state: 'visible', timeout: 60000 });
+
+  const selections = [
+    ['formato', env('SIMPLESVET_GROOMING_PRIMARY_FORMAT', 'A4')],
+    ['n', env('SIMPLESVET_GROOMING_PRIMARY_COPIES', '1')],
+    ['valor', env('SIMPLESVET_GROOMING_PRIMARY_SHOW_VALUES', 'S')],
+  ];
+  for (const [name, value] of selections) {
+    const option = page.locator(`#opcoes-imprimir-form input[name="${name}"][value="${value}"]`).first();
+    if (await option.count()) await option.check();
+  }
+
+  await page.evaluate(() => {
+    window.__groomingCommandUrl = '';
+    window.__groomingOriginalOpen = window.open;
+    window.open = (url) => {
+      window.__groomingCommandUrl = new URL(url, window.location.href).href;
+      return null;
+    };
+  });
+  let commandUrl = '';
+  try {
+    await confirm.click();
+    await page.waitForFunction(() => Boolean(window.__groomingCommandUrl), null, { timeout: 30000 });
+    commandUrl = await page.evaluate(() => window.__groomingCommandUrl);
+  } finally {
+    await page.evaluate(() => {
+      if (window.__groomingOriginalOpen) window.open = window.__groomingOriginalOpen;
+      delete window.__groomingOriginalOpen;
+      delete window.__groomingCommandUrl;
+    }).catch(() => undefined);
+  }
+  if (!commandUrl) throw new Error('O SimplesVet nao informou o endereco da comanda');
+  const response = await page.context().request.get(commandUrl, { timeout: 60000 });
+  if (!response.ok()) throw new Error(`Falha ao baixar a comanda HTTP ${response.status()}`);
+  const body = await response.body();
+  if (body.subarray(0, 5).toString('ascii') !== '%PDF-') throw new Error('A comanda gerada nao e um PDF valido');
+
+  const closeSelector = env('SIMPLESVET_GROOMING_PRIMARY_CLOSE_SELECTOR', '#imprimir-opcoes .sv-navigation.pull-right');
+  if (closeSelector) {
+    const closeButton = page.locator(closeSelector).first();
+    if (await closeButton.count()) {
+      await closeButton.click().catch(() => undefined);
+      await page.waitForTimeout(500);
+    }
+  }
+  return body;
+}
+
 async function closeAppointment(page) {
   await page.locator(required('SIMPLESVET_GROOMING_CLOSE_SELECTOR')).first().click();
   await page.locator(required('SIMPLESVET_GROOMING_COLUMN_SELECTOR')).first()
@@ -275,13 +318,30 @@ async function processAppointment(page, professional, card, key, state) {
     if (values.some((value) => !Number.isFinite(value))) throw new Error(`Valor de servico invalido: ${prices.join(', ')}`);
 
     if (values.some((value) => Math.abs(value - 0.01) > 0.0001)) {
-      const popupPromise = page.waitForEvent('popup', { timeout: 5000 }).catch(() => null);
-      await page.locator(required('SIMPLESVET_GROOMING_PRIMARY_PRINT_SELECTOR')).first().click();
-      const printPage = await popupPromise;
-      const confirmSelector = env('SIMPLESVET_GROOMING_PRIMARY_CONFIRM_SELECTOR');
-      if (confirmSelector) await (printPage || page).locator(confirmSelector).first().click();
-      await page.waitForTimeout(1500);
-      if (printPage) await printPage.close().catch(() => undefined);
+      const commandBytes = await capturePrimaryCommandPdf(page);
+      const commandSuffix = randomUUID().slice(0, 8);
+      const commandProfessional = normalized(professional).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'SEM-NOME';
+      const commandDestination = path.join(outputDir, `${runDay}_COMANDA_${commandProfessional}_${commandSuffix}.pdf`);
+      await fsp.writeFile(commandDestination, commandBytes);
+      state.appointments[key] = {
+        ...state.appointments[key], command_pdf: commandDestination,
+        command_status: printEnabled ? (runMode === 'server' ? 'queueing' : 'printing') : 'generated',
+      };
+      await saveState(state);
+      if (printEnabled) {
+        if (runMode === 'server') {
+          const commandDedupeKey = createHash('sha256').update(`${key}|command`).digest('hex');
+          const commandPrintJobId = await enqueuePdf(commandDestination, professional, commandDedupeKey);
+          state.appointments[key] = {
+            ...state.appointments[key], command_status: 'queued_for_print', command_print_job_id: commandPrintJobId,
+          };
+        } else {
+          await printPdf(commandDestination);
+          state.appointments[key] = { ...state.appointments[key], command_status: 'printed' };
+        }
+        await saveState(state);
+      }
+      console.log(`OS_BANHO_TOSA_COMANDA_OK profissional="${professional}" arquivo="${path.basename(commandDestination)}" destino=${printEnabled ? runMode : 'somente-pdf'}`);
     }
 
     const clientPopupPromise = page.waitForEvent('popup', { timeout: 30000 }).catch(() => null);
