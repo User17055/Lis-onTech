@@ -29,12 +29,28 @@ if ($selectedPrinter.WorkOffline) {
     throw "A impressora esta offline: $PrinterName"
 }
 
+function Assert-PrinterReady {
+    param([string]$Name)
+    $current = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    if (-not $current) { throw "A impressora desapareceu do Windows: $Name" }
+    if ($current.WorkOffline -or $current.PrinterStatus -in @(6, 7)) {
+        throw "A impressora nao confirmou disponibilidade: $Name"
+    }
+    if ($current.DetectedErrorState -in @(4, 6, 7, 8, 9, 10, 11)) {
+        throw "A impressora informou erro fisico (codigo $($current.DetectedErrorState)): $Name"
+    }
+}
+
+Assert-PrinterReady -Name $PrinterName
+
 if ($ViewerPath) {
     $resolvedViewer = (Resolve-Path -LiteralPath $ViewerPath).Path
     $arguments = @('-print-to', ('"' + $PrinterName + '"'), '-silent', ('"' + $resolvedPdf + '"'))
     $process = Start-Process -FilePath $resolvedViewer -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "O visualizador retornou o codigo $($process.ExitCode)" }
-    Write-Output "IMPRESSAO_ENVIADA impressora=`"$PrinterName`" arquivo=`"$([IO.Path]::GetFileName($resolvedPdf))`""
+    Start-Sleep -Seconds 2
+    Assert-PrinterReady -Name $PrinterName
+    Write-Output "IMPRESSAO_CONFIRMADA impressora=`"$PrinterName`" arquivo=`"$([IO.Path]::GetFileName($resolvedPdf))`" validacao=`"windows_spooler`""
     exit 0
 }
 
@@ -47,4 +63,5 @@ Start-Sleep -Seconds 15
 if (-not $process.HasExited) {
     [void]$process.CloseMainWindow()
 }
-Write-Output "IMPRESSAO_ENVIADA impressora=`"$PrinterName`" arquivo=`"$([IO.Path]::GetFileName($resolvedPdf))`""
+Assert-PrinterReady -Name $PrinterName
+Write-Output "IMPRESSAO_CONFIRMADA impressora=`"$PrinterName`" arquivo=`"$([IO.Path]::GetFileName($resolvedPdf))`" validacao=`"windows_spooler`""

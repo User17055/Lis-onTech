@@ -104,6 +104,9 @@ function svSalesEnsureTables(PDO $pdo): void
             lease_token CHAR(36) NULL,
             claimed_by VARCHAR(180) NULL,
             claimed_at DATETIME NULL,
+            printer_name VARCHAR(180) NULL,
+            verification VARCHAR(40) NULL,
+            verified_at DATETIME NULL,
             printed_at DATETIME NULL,
             expires_at DATETIME NOT NULL,
             last_error TEXT NULL,
@@ -115,6 +118,25 @@ function svSalesEnsureTables(PDO $pdo): void
             KEY idx_sv_grooming_print_expiry (expires_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
+    $printColumns = [];
+    foreach ($pdo->query("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='simplesvet_grooming_print_jobs'")->fetchAll(PDO::FETCH_COLUMN) as $column) {
+        $printColumns[(string)$column] = true;
+    }
+    if (!isset($printColumns['printer_name'])) $pdo->exec("ALTER TABLE simplesvet_grooming_print_jobs ADD COLUMN printer_name VARCHAR(180) NULL AFTER claimed_at");
+    if (!isset($printColumns['verification'])) $pdo->exec("ALTER TABLE simplesvet_grooming_print_jobs ADD COLUMN verification VARCHAR(40) NULL AFTER printer_name");
+    if (!isset($printColumns['verified_at'])) $pdo->exec("ALTER TABLE simplesvet_grooming_print_jobs ADD COLUMN verified_at DATETIME NULL AFTER verification");
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS simplesvet_grooming_print_agent (
+            id TINYINT UNSIGNED NOT NULL,
+            active_agent VARCHAR(180) NULL,
+            printer_name VARCHAR(180) NULL,
+            lease_until DATETIME NULL,
+            last_seen_at DATETIME NULL,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+    $pdo->exec("INSERT IGNORE INTO simplesvet_grooming_print_agent (id) VALUES (1)");
 }
 
 function svSalesSettingsKey(array $cfg): string

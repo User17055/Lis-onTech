@@ -4,8 +4,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../config.php';
 require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../db.php';
+require_once __DIR__ . '/../../includes/simplesvet_sales.php';
 
 if (!authIsLoggedIn()) { http_response_code(403); exit('Sem login'); }
+svSalesEnsureTables($pdo);
 
 function svh($value): string { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); }
 
@@ -25,6 +27,9 @@ $errors = [];
 $successes = [];
 $dailyStats = [];
 $lastReport = null;
+$printSummary = ['printed_today' => 0, 'pending' => 0, 'printing' => 0, 'retry' => 0, 'manual_review' => 0];
+$printJobs = [];
+$printAgent = null;
 try {
     $check = $pdo->query("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='simplesvet_sync_status'");
     $tableExists = (int)$check->fetchColumn() > 0;
@@ -98,6 +103,35 @@ try {
     }
 } catch (Throwable $e) { $tableExists = false; }
 
+try {
+    $printTotals = $pdo->query("
+        SELECT SUM(status='printed' AND DATE(printed_at)=CURDATE()) printed_today,
+               SUM(status='pending') pending,
+               SUM(status='printing') printing,
+               SUM(status='retry') retry,
+               SUM(status='manual_review') manual_review
+          FROM simplesvet_grooming_print_jobs
+    ")->fetch(PDO::FETCH_ASSOC) ?: [];
+    foreach ($printSummary as $key => $unused) $printSummary[$key] = (int)($printTotals[$key] ?? 0);
+    $printJobs = $pdo->query("
+        SELECT id, professional_name, file_name, status, attempts, claimed_by,
+               printer_name, verification, verified_at, printed_at, last_error,
+               created_at, updated_at
+          FROM simplesvet_grooming_print_jobs
+         ORDER BY created_at DESC, id DESC
+         LIMIT 100
+    ")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    $printAgent = $pdo->query("
+        SELECT active_agent, printer_name, lease_until, last_seen_at,
+               IF(lease_until >= NOW(), 1, 0) online
+          FROM simplesvet_grooming_print_agent
+         WHERE id=1
+    ")->fetch(PDO::FETCH_ASSOC) ?: null;
+} catch (Throwable $e) {
+    $printJobs = [];
+    $printAgent = null;
+}
+
 $summary['synced'] = array_sum($actions);
 
 $formatDate = static function ($value): string {
@@ -133,15 +167,65 @@ $nextRunLabel = $nextRun->format('d/m/Y') . ' às ' . $nextRun->format('H:i');
     .sv-period-tools{display:grid;grid-template-columns:minmax(180px,1.5fr) repeat(3,minmax(130px,1fr)) auto;gap:10px;width:100%;padding-top:4px}.sv-field{display:flex;flex-direction:column;gap:5px}.sv-field label{color:#718096;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.sv-period-tools input{box-sizing:border-box;width:100%;height:39px;border:1px solid #dce4ee;border-radius:10px;background:#fff;padding:8px 10px;font:inherit;font-size:12px;color:#344054}.sv-clear{align-self:end;height:39px;border:1px solid #dce4ee;border-radius:10px;background:#f8fafc;color:#475467;padding:0 14px;font:inherit;font-size:12px;font-weight:900;cursor:pointer}.sv-clear:hover{border-color:#8ed7ff;background:#eef8ff;color:#245477}.sv-results{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:10px 20px;background:#f8fafc;border-bottom:1px solid #edf1f6;color:#667085;font-size:12px;font-weight:800}.sv-results strong{color:#172033}.sv-no-results{padding:42px 22px;text-align:center;color:#68758b}.sv-day-list{display:grid;gap:10px;padding:16px}.sv-day{display:grid;grid-template-columns:minmax(100px,1.4fr) repeat(4,minmax(80px,1fr));gap:10px;align-items:center;padding:13px 15px;border:1px solid #edf1f6;border-radius:13px;background:#fff;color:inherit;text-align:left;width:100%;cursor:pointer;transition:border-color .16s ease,background .16s ease,transform .16s ease}.sv-day:hover,.sv-day:focus-visible{border-color:#8ed7ff;background:#f7fcff;transform:translateY(-1px);outline:none}.sv-day strong{font-size:13px}.sv-day-metric span{display:block;color:#98a2b3;font-size:9px;font-weight:900;text-transform:uppercase}.sv-day-metric b{font-size:16px;color:#344054}
     .sv-errors-list{display:grid;gap:12px;padding:16px}.sv-error-card{display:grid;grid-template-columns:minmax(210px,1.4fr) auto auto minmax(135px,.7fr);gap:16px;align-items:center;padding:17px;border:1px solid #e7edf5;border-radius:15px;background:#fff}.sv-error-cell{min-width:0}.sv-error-label{display:block;margin-bottom:6px;color:#98a2b3;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.06em}.sv-error-reason{grid-column:1/-1;padding-top:14px;border-top:1px solid #edf1f6}.sv-error-message{display:flex;gap:10px;align-items:flex-start;min-width:0}.sv-error-icon{width:30px;height:30px;border-radius:10px;background:#fff1f1;color:#c24141;display:grid;place-items:center;flex:0 0 auto}.sv-error-title{font-weight:800;color:#3c4658;line-height:1.35;overflow-wrap:anywhere}.sv-error-details{margin-top:7px;color:#7a8699;font-size:11px;max-width:100%}.sv-error-details summary{cursor:pointer;font-weight:800;color:#667085}.sv-error-details div{box-sizing:border-box;margin-top:7px;padding:9px 11px;border-radius:9px;background:#f7f9fc;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}.sv-attempt{font-weight:800;color:#5b6577;white-space:nowrap}.sv-attempt small{display:block;margin-top:3px;color:#98a2b3;font-weight:700}
     .sv-empty{padding:42px 22px;text-align:center;color:#68758b}.sv-empty i{display:block;font-size:38px;color:#21a56f;margin-bottom:10px}
+    .sv-print-summary{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;padding:16px 20px;background:#f8fafc;border-bottom:1px solid #edf1f6}.sv-print-metric{padding:13px 15px;border:1px solid #e7edf5;border-radius:13px;background:#fff}.sv-print-metric span{display:block;color:#718096;font-size:10px;font-weight:900;text-transform:uppercase}.sv-print-metric strong{display:block;margin-top:4px;font-size:23px}.sv-agent{display:flex;align-items:center;gap:9px;color:#5c6678;font-size:12px}.sv-agent-dot{width:10px;height:10px;border-radius:50%;background:#c24141;box-shadow:0 0 0 4px #fee2e2}.sv-agent.online .sv-agent-dot{background:#138a5b;box-shadow:0 0 0 4px #d1fae5}.sv-badge.printed{background:#d1fae5;color:#06603f}.sv-badge.pending{background:#eef2f6;color:#475467}.sv-badge.printing{background:#dbeafe;color:#1e40af}.sv-badge.print-retry{background:#fff3cd;color:#8a6300}.sv-badge.print-manual{background:#fee2e2;color:#991b1b}.sv-print-error{margin-top:5px;color:#c24141;font-size:11px;max-width:390px;white-space:normal;overflow-wrap:anywhere}
     @media(max-width:1050px){.sv-period-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.sv-clear{width:max-content}}
     @media(max-width:900px){.sv-error-card{grid-template-columns:1fr 1fr}.sv-error-reason{grid-column:1/-1}}
-    @media(max-width:800px){.sv-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.sv-head{align-items:flex-start;flex-direction:column}.sv-page{padding-left:14px;padding-right:14px}}
+    @media(max-width:800px){.sv-cards,.sv-print-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.sv-head{align-items:flex-start;flex-direction:column}.sv-page{padding-left:14px;padding-right:14px}}
     @media(max-width:520px){.sv-error-card{grid-template-columns:1fr}.sv-error-reason{grid-column:1}.sv-next{align-items:flex-start}.sv-period-tools{grid-template-columns:1fr}.sv-clear{width:100%}.sv-results{align-items:flex-start;flex-direction:column}.sv-day{grid-template-columns:1fr 1fr}.sv-day>strong{grid-column:1/-1}}
   </style>
   <div class="sv-head"><div><h1>Sincronização SimplesVet</h1><p>Falhas da marcação automática Vindi → SimplesVet.</p></div><button class="sv-refresh" type="button" onclick="location.reload()"><i class="fa-solid fa-rotate"></i> Atualizar</button></div>
   <div class="sv-next">
     <i class="fa-solid fa-clock"></i>
     <div><strong>Próxima verificação: <?=svh($nextRunLabel)?></strong><span>Execução automática a cada 2 horas, no horário de São Paulo.</span></div>
+  </div>
+  <div class="sv-panel">
+    <div class="sv-panel-head">
+      <h2>Impressões — O.S. Banho e Tosa</h2>
+      <?php $agentOnline = !empty($printAgent['online']); ?>
+      <div class="sv-agent <?=$agentOnline ? 'online' : ''?>">
+        <span class="sv-agent-dot"></span>
+        <span><?php if ($agentOnline): ?>Agente ativo: <strong><?=svh($printAgent['active_agent'] ?: '-')?></strong> · <?=svh($printAgent['printer_name'] ?: 'impressora padrão')?><?php else: ?>Agente de impressão desconectado<?php endif; ?></span>
+      </div>
+    </div>
+    <div class="sv-print-summary">
+      <div class="sv-print-metric"><span>Enviados hoje</span><strong><?=svh($printSummary['printed_today'])?></strong></div>
+      <div class="sv-print-metric"><span>Aguardando</span><strong><?=svh($printSummary['pending'])?></strong></div>
+      <div class="sv-print-metric"><span>Enviando agora</span><strong><?=svh($printSummary['printing'])?></strong></div>
+      <div class="sv-print-metric"><span>Com falha</span><strong><?=svh($printSummary['retry'] + $printSummary['manual_review'])?></strong></div>
+    </div>
+    <?php if (!$printJobs): ?>
+      <div class="sv-empty"><i class="fa-solid fa-print"></i>Nenhuma impressão foi enviada nas últimas 48 horas.</div>
+    <?php else: ?>
+      <div class="sv-table-wrap"><table class="sv-table">
+        <thead><tr><th>Documento</th><th>Status</th><th>Computador / impressora</th><th>Horário</th></tr></thead>
+        <tbody>
+        <?php foreach ($printJobs as $job):
+          $printStatus = (string)$job['status'];
+          $statusLabel = match ($printStatus) {
+              'printed' => 'Enviado à impressora',
+              'printing' => 'Enviando agora',
+              'retry' => 'Tentará novamente',
+              'manual_review' => 'Verificar impressão',
+              default => 'Aguardando computador',
+          };
+          $statusClass = match ($printStatus) {
+              'printed' => 'printed',
+              'printing' => 'printing',
+              'retry' => 'print-retry',
+              'manual_review' => 'print-manual',
+              default => 'pending',
+          };
+        ?>
+          <tr>
+            <td><div class="sv-name"><?=svh($job['professional_name'] ?: 'Banho e tosa')?></div><div class="sv-id">#<?=svh($job['id'])?> · <?=svh($job['file_name'])?></div></td>
+            <td><span class="sv-badge <?=svh($statusClass)?>"><?=svh($statusLabel)?></span><?php if (!empty($job['last_error'])): ?><div class="sv-print-error"><?=svh($job['last_error'])?></div><?php endif; ?></td>
+            <td><div class="sv-name"><?=svh($job['claimed_by'] ?: '-')?></div><div class="sv-id"><?=svh($job['printer_name'] ?: ($printStatus === 'printed' ? 'Confirmado pelo agente' : '-'))?></div></td>
+            <td><?=svh($formatDate($job['printed_at'] ?: $job['updated_at']))?><div class="sv-id"><?=svh($job['attempts'])?> tentativa(s)</div></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table></div>
+    <?php endif; ?>
   </div>
   <div class="sv-cards">
     <div class="sv-card"><span>Total</span><strong><?=svh($summary['total'])?></strong></div>

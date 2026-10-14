@@ -50,7 +50,12 @@ async function printPdf(pdfPath) {
   const printer = env('SIMPLESVET_GROOMING_PRINTER_NAME');
   if (viewer) args.push('-ViewerPath', viewer);
   if (printer) args.push('-PrinterName', printer);
-  await execFileAsync('powershell.exe', args, { timeout: 120000, windowsHide: true });
+  const result = await execFileAsync('powershell.exe', args, { timeout: 120000, windowsHide: true });
+  const output = clean(result.stdout);
+  if (!output.includes('IMPRESSAO_CONFIRMADA')) {
+    throw new Error(`O Windows nao confirmou o envio para a impressora: ${output || 'sem resposta'}`);
+  }
+  return { printer: printer || 'Impressora padrao', verification: 'windows_spooler' };
 }
 
 async function purgeLocalFiles() {
@@ -73,9 +78,20 @@ async function purgeLocalFiles() {
 
 await purgeLocalFiles();
 console.log(`AGENTE_IMPRESSAO_ATIVO nome="${agentName}" intervalo=${pollSeconds}s`);
+let standbyAgent = '';
 while (true) {
   try {
-    const result = await api({ action: 'grooming_print_claim', agent: agentName });
+    const configuredPrinter = env('SIMPLESVET_GROOMING_PRINTER_NAME');
+    const result = await api({ action: 'grooming_print_claim', agent: agentName, printer: configuredPrinter });
+    if (result.standby) {
+      const active = clean(result.active_agent || 'outro computador');
+      if (standbyAgent !== active) console.log(`AGENTE_IMPRESSAO_ESPERA ativo="${active}"`);
+      standbyAgent = active;
+      await sleep(pollSeconds * 1000);
+      continue;
+    }
+    if (standbyAgent) console.log('AGENTE_IMPRESSAO_ASSUMIU_FILA');
+    standbyAgent = '';
     const job = result.job;
     if (!job) {
       await sleep(pollSeconds * 1000);
@@ -90,12 +106,19 @@ while (true) {
     await fsp.writeFile(destination, bytes);
     try {
       const alreadyPrinted = await fsp.access(receipt).then(() => true).catch(() => false);
+      let confirmation = { printer: configuredPrinter || 'Impressora padrao', verification: 'local_receipt' };
       if (!alreadyPrinted) {
-        await printPdf(destination);
+        confirmation = await printPdf(destination);
         await fsp.mkdir(receiptDir, { recursive: true });
         await fsp.writeFile(receipt, `${new Date().toISOString()}\n`, 'utf8');
       }
-      await api({ action: 'grooming_print_complete', id: job.id, lease_token: job.lease_token });
+      await api({
+        action: 'grooming_print_complete',
+        id: job.id,
+        lease_token: job.lease_token,
+        printer: confirmation.printer,
+        verification: confirmation.verification,
+      });
       console.log(`IMPRESSAO_OK id=${job.id} arquivo="${path.basename(destination)}" repetida=${alreadyPrinted}`);
     } catch (error) {
       await api({ action: 'grooming_print_fail', id: job.id, lease_token: job.lease_token, error: clean(error?.message || error) }).catch(() => undefined);

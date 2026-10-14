@@ -179,7 +179,22 @@ try {
 
     if ($action === 'grooming_print_claim') {
         $agent = mb_substr(trim((string)($body['agent'] ?? 'Windows')), 0, 180);
+        $printer = mb_substr(trim((string)($body['printer'] ?? '')), 0, 180);
+        if ($agent === '') apiOut(['ok' => false, 'error' => 'Nome do agente de impressao ausente'], 400);
         $pdo->beginTransaction();
+        $agentLease = $pdo->query("SELECT active_agent, printer_name, lease_until FROM simplesvet_grooming_print_agent WHERE id=1 FOR UPDATE")
+            ->fetch(PDO::FETCH_ASSOC) ?: [];
+        $agentLeaseExpired = empty($agentLease['lease_until']) || strtotime((string)$agentLease['lease_until']) < time();
+        $activeAgent = trim((string)($agentLease['active_agent'] ?? ''));
+        if ($activeAgent !== '' && $activeAgent !== $agent && !$agentLeaseExpired) {
+            $pdo->commit();
+            apiOut(['ok' => true, 'job' => null, 'standby' => true, 'active_agent' => $activeAgent]);
+        }
+        $leaseUntil = date('Y-m-d H:i:s', time() + 60);
+        $agentUpdate = $pdo->prepare("UPDATE simplesvet_grooming_print_agent
+                                        SET active_agent=?, printer_name=?, lease_until=?, last_seen_at=NOW()
+                                      WHERE id=1");
+        $agentUpdate->execute([$agent, $printer !== '' ? $printer : null, $leaseUntil]);
         $pdo->exec("UPDATE simplesvet_grooming_print_jobs
                        SET status='retry', lease_token=NULL, claimed_by=NULL, claimed_at=NULL,
                            last_error='Reserva de impressao expirou'
@@ -211,10 +226,13 @@ try {
         $lease = trim((string)($body['lease_token'] ?? ''));
         if ($id <= 0 || $lease === '') apiOut(['ok' => false, 'error' => 'Reserva de impressao invalida'], 400);
         if ($action === 'grooming_print_complete') {
+            $printer = mb_substr(trim((string)($body['printer'] ?? '')), 0, 180);
+            $verification = mb_substr(trim((string)($body['verification'] ?? 'windows_spooler')), 0, 40);
             $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
-                                     SET status='printed', printed_at=NOW(), lease_token=NULL, last_error=NULL
+                                     SET status='printed', printed_at=NOW(), verified_at=NOW(),
+                                         printer_name=?, verification=?, lease_token=NULL, last_error=NULL
                                    WHERE id=? AND status='printing' AND lease_token=?");
-            $stmt->execute([$id, $lease]);
+            $stmt->execute([$printer !== '' ? $printer : null, $verification, $id, $lease]);
         } else {
             $message = mb_substr(trim((string)($body['error'] ?? 'Falha na impressao')), 0, 2000);
             $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
@@ -232,7 +250,11 @@ try {
         foreach ($pdo->query('SELECT status, COUNT(*) total FROM simplesvet_grooming_print_jobs GROUP BY status')->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $counts[(string)$row['status']] = (int)$row['total'];
         }
-        apiOut(['ok' => true, 'jobs' => $counts]);
+        $agent = $pdo->query("SELECT active_agent, printer_name, lease_until, last_seen_at,
+                                     IF(lease_until >= NOW(), 1, 0) online
+                                FROM simplesvet_grooming_print_agent WHERE id=1")
+            ->fetch(PDO::FETCH_ASSOC) ?: null;
+        apiOut(['ok' => true, 'jobs' => $counts, 'agent' => $agent]);
     }
 
     if ($action === 'stats') {
