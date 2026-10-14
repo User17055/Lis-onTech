@@ -156,19 +156,22 @@ function parseMoney(value) {
 async function stampPdf(source, destination, professional) {
   const document = await PDFDocument.load(await fsp.readFile(source));
   document.registerFontkit(fontkit);
-  const configuredFont = env('SIMPLESVET_GROOMING_FONT_PATH');
+  const configuredFont = env('SIMPLESVET_GROOMING_FONT_PATH', 'C:\\Windows\\Fonts\\segoepr.ttf');
   const font = configuredFont && fs.existsSync(configuredFont)
     ? await document.embedFont(await fsp.readFile(configuredFont))
     : await document.embedFont(StandardFonts.TimesRomanItalic);
   const firstPage = document.getPages()[0];
-  let size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '18')) || 18);
+  const rawFirstName = clean(professional).split(/\s+/)[0] || 'Tosadora';
+  const signatureName = rawFirstName.charAt(0).toLocaleUpperCase('pt-BR')
+    + rawFirstName.slice(1).toLocaleLowerCase('pt-BR');
+  let size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '20')) || 20);
   const maxWidth = Math.max(100, Number(env('SIMPLESVET_GROOMING_SIGNATURE_MAX_WIDTH', '190')) || 190);
-  const naturalWidth = font.widthOfTextAtSize(professional, size);
+  const naturalWidth = font.widthOfTextAtSize(signatureName, size);
   if (naturalWidth > maxWidth) size = Math.max(10, size * (maxWidth / naturalWidth));
-  const textWidth = font.widthOfTextAtSize(professional, size);
+  const textWidth = font.widthOfTextAtSize(signatureName, size);
   const x = Math.max(0, (firstPage.getWidth() - textWidth) / 2);
   const y = Math.max(0, Number(env('SIMPLESVET_GROOMING_SIGNATURE_Y', '326')) || 326);
-  firstPage.drawText(professional, {
+  firstPage.drawText(signatureName, {
     x, y, size, font, color: rgb(0.08, 0.08, 0.08),
   });
   await fsp.writeFile(destination, await document.save());
