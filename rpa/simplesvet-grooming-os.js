@@ -156,11 +156,15 @@ async function stampPdf(source, destination, professional) {
     ? await document.embedFont(await fsp.readFile(configuredFont))
     : await document.embedFont(StandardFonts.TimesRomanItalic);
   const firstPage = document.getPages()[0];
-  const size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '18')) || 18);
-  const x = Math.max(0, Number(env('SIMPLESVET_GROOMING_NAME_X', '36')) || 36);
-  const top = Math.max(0, Number(env('SIMPLESVET_GROOMING_NAME_TOP', '5')) || 5);
+  let size = Math.max(10, Number(env('SIMPLESVET_GROOMING_FONT_SIZE', '18')) || 18);
+  const maxWidth = Math.max(100, Number(env('SIMPLESVET_GROOMING_SIGNATURE_MAX_WIDTH', '190')) || 190);
+  const naturalWidth = font.widthOfTextAtSize(professional, size);
+  if (naturalWidth > maxWidth) size = Math.max(10, size * (maxWidth / naturalWidth));
+  const textWidth = font.widthOfTextAtSize(professional, size);
+  const x = Math.max(0, (firstPage.getWidth() - textWidth) / 2);
+  const y = Math.max(0, Number(env('SIMPLESVET_GROOMING_SIGNATURE_Y', '326')) || 326);
   firstPage.drawText(professional, {
-    x, y: Math.max(0, firstPage.getHeight() - top - size), size, font, color: rgb(0.08, 0.08, 0.08),
+    x, y, size, font, color: rgb(0.08, 0.08, 0.08),
   });
   await fsp.writeFile(destination, await document.save());
 }
