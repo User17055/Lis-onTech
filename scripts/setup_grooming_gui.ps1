@@ -3,12 +3,22 @@ Add-Type -AssemblyName System.Drawing
 
 $ErrorActionPreference = 'Stop'
 $rootDir = Split-Path -Parent $PSScriptRoot
+$installRoot = Join-Path $env:LOCALAPPDATA 'LisOnTech\GroomingAgent'
+$logFile = Join-Path $env:LOCALAPPDATA 'LisOnTech\install.log'
+$script:installed = $false
+New-Item -ItemType Directory -Path (Split-Path -Parent $logFile) -Force | Out-Null
 
 function Find-Sumatra {
+    $registryPaths = @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\SumatraPDF.exe',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\SumatraPDF.exe'
+    ) | ForEach-Object { (Get-ItemProperty -Path $_ -ErrorAction SilentlyContinue).'(default)' }
     @(
+        (Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue).Source,
         (Join-Path $env:LOCALAPPDATA 'SumatraPDF\SumatraPDF.exe'),
         (Join-Path $env:ProgramFiles 'SumatraPDF\SumatraPDF.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'SumatraPDF\SumatraPDF.exe')
+        (Join-Path ${env:ProgramFiles(x86)} 'SumatraPDF\SumatraPDF.exe'),
+        $registryPaths
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 }
 
@@ -18,6 +28,30 @@ function Find-Node {
     $candidate = Join-Path $env:ProgramFiles 'nodejs\node.exe'
     if (Test-Path -LiteralPath $candidate) { return $candidate }
     return $null
+}
+
+function Find-Npm {
+    $command = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    $candidate = Join-Path $env:ProgramFiles 'nodejs\npm.cmd'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+    return $null
+}
+
+function Copy-AgentFiles {
+    foreach ($folderName in @('rpa', 'scripts', 'secure')) {
+        $source = Join-Path $rootDir $folderName
+        if (-not (Test-Path -LiteralPath $source)) { throw "Pasta obrigatoria nao encontrada: $source" }
+        $destination = Join-Path $installRoot $folderName
+        New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        Copy-Item -Path (Join-Path $source '*') -Destination $destination -Recurse -Force
+    }
+}
+
+function Start-AgentTray {
+    $tray = Join-Path $installRoot 'scripts\grooming_tray.ps1'
+    if (-not (Test-Path -LiteralPath $tray)) { throw "Aplicativo de segundo plano nao encontrado: $tray" }
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $tray + '"')) -WindowStyle Hidden
 }
 
 function Install-Package([string]$Id) {
@@ -99,7 +133,9 @@ $closeButton.Size = New-Object Drawing.Size(165, 48)
 $form.Controls.Add($closeButton)
 
 function Add-Log([string]$Message) {
-    $log.AppendText("$(Get-Date -Format 'HH:mm:ss')  $Message`r`n")
+    $line = "$(Get-Date -Format 'HH:mm:ss')  $Message"
+    $log.AppendText("$line`r`n")
+    Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
     $log.ScrollToCaret()
     [Windows.Forms.Application]::DoEvents()
 }
@@ -141,16 +177,24 @@ $installButton.Add_Click({
         }
         if (-not $viewer) { throw 'SumatraPDF nao foi localizado apos a instalacao.' }
 
+        Add-Log "Copiando o agente para $installRoot..."
+        Copy-AgentFiles
+
         Add-Log 'Instalando os componentes do agente...'
-        $npm = Join-Path (Split-Path -Parent (Find-Node)) 'npm.cmd'
-        $npmProcess = Start-Process -FilePath $npm -ArgumentList @('install', '--omit=dev') -WorkingDirectory (Join-Path $rootDir 'rpa') -PassThru -Wait -WindowStyle Hidden
+        $npm = Find-Npm
+        if (-not $npm) { throw 'npm.cmd nao foi encontrado. Reinicie o Windows e execute o instalador novamente.' }
+        $npmProcess = Start-Process -FilePath $npm -ArgumentList @('install', '--omit=dev') -WorkingDirectory (Join-Path $installRoot 'rpa') -PassThru -Wait -WindowStyle Hidden
         if ($npmProcess.ExitCode -ne 0) { throw "A instalacao dos componentes terminou com codigo $($npmProcess.ExitCode)." }
 
         Add-Log "Configurando a impressora $selectedPrinter..."
-        & (Join-Path $PSScriptRoot 'configure_grooming_printer.ps1') -PrinterName $selectedPrinter -ViewerPath $viewer | ForEach-Object { Add-Log $_ }
+        & (Join-Path $installRoot 'scripts\configure_grooming_printer.ps1') -PrinterName $selectedPrinter -ViewerPath $viewer | ForEach-Object { Add-Log $_ }
 
         Add-Log 'Criando a execucao automatica das 05:00...'
-        & (Join-Path $PSScriptRoot 'install_grooming_task.ps1') | ForEach-Object { Add-Log $_ }
+        & (Join-Path $installRoot 'scripts\install_grooming_task.ps1') | ForEach-Object { Add-Log $_ }
+
+        Add-Log 'Iniciando o icone do agente ao lado do relogio...'
+        Start-AgentTray
+        $script:installed = $true
 
         $status.Text = 'Instalacao concluida. O agente esta pronto.'
         Add-Log 'CONCLUIDO. Mantenha este usuario conectado ao Windows.'
@@ -159,7 +203,7 @@ $installButton.Add_Click({
     } catch {
         $status.Text = 'Nao foi possivel concluir a instalacao.'
         Add-Log "ERRO: $($_.Exception.Message)"
-        [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Falha na instalacao', 'OK', 'Error') | Out-Null
+        [Windows.Forms.MessageBox]::Show("$($_.Exception.Message)`r`n`r`nDetalhes salvos em:`r`n$logFile", 'Falha na instalacao', 'OK', 'Error') | Out-Null
         $installButton.Enabled = $true
     } finally {
         $form.UseWaitCursor = $false
@@ -176,5 +220,10 @@ $testButton.Add_Click({
     }
 })
 
-$closeButton.Add_Click({ $form.Close() })
+$closeButton.Add_Click({
+    if ($script:installed) {
+        try { Start-AgentTray } catch { }
+    }
+    $form.Close()
+})
 [void]$form.ShowDialog()
