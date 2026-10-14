@@ -281,20 +281,25 @@ async function processAppointment(page, professional, card, key, state) {
       const confirmSelector = env('SIMPLESVET_GROOMING_PRIMARY_CONFIRM_SELECTOR');
       if (confirmSelector) await (printPage || page).locator(confirmSelector).first().click();
       await page.waitForTimeout(1500);
+      if (printPage) await printPage.close().catch(() => undefined);
     }
 
-    const clientPopupPromise = page.waitForEvent('popup', { timeout: 30000 });
+    const clientPopupPromise = page.waitForEvent('popup', { timeout: 30000 }).catch(() => null);
     await page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first().click();
     const clientPage = await clientPopupPromise;
+    if (!clientPage) throw new Error('A ficha do animal nao abriu em uma nova janela');
     await clientPage.waitForLoadState('domcontentloaded', { timeout: 60000 });
     state.appointments[key] = { ...state.appointments[key], client_url: clientPage.url() };
     await saveState(state);
     const timelineSelector = env('SIMPLESVET_GROOMING_DOCUMENT_TIMELINE_SELECTOR', '.timeline.documento');
-    const beforeDocumentIds = await clientPage.locator(timelineSelector)
-      .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first()
       .waitFor({ state: 'visible', timeout: 60000 });
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first().click();
+    await clientPage.waitForTimeout(1500);
+    const beforeDocumentIds = await clientPage.locator(timelineSelector)
+      .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
+    state.appointments[key] = { ...state.appointments[key], before_document_ids: beforeDocumentIds };
+    await saveState(state);
     await selectDocument(clientPage);
 
     const readySelector = env('SIMPLESVET_GROOMING_DOCUMENT_READY_SELECTOR', '#divDocumento');
@@ -305,17 +310,24 @@ async function processAppointment(page, professional, card, key, state) {
     if (await saveConfirmation.waitFor({ state: 'visible', timeout: 7000 }).then(() => true).catch(() => false)) {
       await saveConfirmation.click();
     }
-    await clientPage.waitForTimeout(4000);
-    await clientPage.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
-    const afterDocumentIds = await clientPage.locator(timelineSelector)
-      .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
-    const savedDocumentId = afterDocumentIds.find((id) => !beforeDocumentIds.includes(id));
+    let afterDocumentIds = [];
+    let savedDocumentId = '';
+    const documentDeadline = Date.now() + 20000;
+    while (Date.now() < documentDeadline && !savedDocumentId) {
+      await clientPage.waitForTimeout(1000);
+      afterDocumentIds = await clientPage.locator(timelineSelector)
+        .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
+      savedDocumentId = afterDocumentIds.find((id) => !beforeDocumentIds.includes(id)) || '';
+    }
+    state.appointments[key] = { ...state.appointments[key], after_document_ids: afterDocumentIds };
+    await saveState(state);
     if (!savedDocumentId) throw new Error('O documento foi salvo, mas nao apareceu no historico do animal');
     state.appointments[key] = { ...state.appointments[key], document_id: savedDocumentId };
     await saveState(state);
     await clientPage.locator(`[id="${savedDocumentId}"]`).click();
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first()
       .waitFor({ state: 'visible', timeout: 30000 });
+    await clientPage.waitForTimeout(2000);
 
     const pdfPromise = captureGeneratedPdf(clientPage);
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first().click();
