@@ -132,7 +132,7 @@ async function login(page, account) {
     const submit = env('SIMPLESVET_SUBMIT_SELECTOR');
     if (submit) await page.locator(submit).first().click();
     else await page.locator('#btn_login').or(page.getByRole('button', { name: /entrar|acessar|login/i })).first().click();
-    await page.waitForURL((url) => !url.pathname.startsWith('/login/'), { timeout: 60000 });
+    await page.waitForURL((url) => !url.pathname.startsWith('/login/'), { waitUntil: 'domcontentloaded', timeout: 60000 });
   }
   if (account.unit_name) {
     const selects = page.locator('select');
