@@ -259,13 +259,40 @@ async function processAppointment(page, professional, card, key, state) {
     await page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first().click();
     const clientPage = await clientPopupPromise;
     await clientPage.waitForLoadState('domcontentloaded', { timeout: 60000 });
+    const timelineSelector = env('SIMPLESVET_GROOMING_DOCUMENT_TIMELINE_SELECTOR', '.timeline.documento');
+    const beforeDocumentIds = await clientPage.locator(timelineSelector)
+      .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first()
       .waitFor({ state: 'visible', timeout: 60000 });
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_TAB_SELECTOR')).first().click();
     await selectDocument(clientPage);
+
+    const readySelector = env('SIMPLESVET_GROOMING_DOCUMENT_READY_SELECTOR', '#divDocumento');
+    await clientPage.locator(readySelector).first().waitFor({ state: 'visible', timeout: 30000 });
+    await clientPage.locator(env('SIMPLESVET_GROOMING_DOCUMENT_SAVE_SELECTOR', '#btn_salvar_ado')).first().click();
+    const saveConfirmation = clientPage.locator(env('SIMPLESVET_GROOMING_DOCUMENT_CONFIRM_SELECTOR', '.modal:visible .btn.green'))
+      .filter({ hasText: /^Ok$/ }).last();
+    if (await saveConfirmation.waitFor({ state: 'visible', timeout: 7000 }).then(() => true).catch(() => false)) {
+      await saveConfirmation.click();
+    }
+    await clientPage.waitForTimeout(4000);
+    await clientPage.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+    const afterDocumentIds = await clientPage.locator(timelineSelector)
+      .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
+    const savedDocumentId = afterDocumentIds.find((id) => !beforeDocumentIds.includes(id));
+    if (!savedDocumentId) throw new Error('O documento foi salvo, mas nao apareceu no historico do animal');
+    await clientPage.locator(`[id="${savedDocumentId}"]`).click();
+    await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first()
+      .waitFor({ state: 'visible', timeout: 30000 });
+
     const pdfPromise = captureGeneratedPdf(clientPage);
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first().click();
     const pdfBytes = await pdfPromise;
+    const printConfirmation = clientPage.locator(env('SIMPLESVET_GROOMING_DOCUMENT_CONFIRM_SELECTOR', '.modal:visible .btn.green'))
+      .filter({ hasText: /^Ok$/ }).last();
+    if (await printConfirmation.waitFor({ state: 'visible', timeout: 7000 }).then(() => true).catch(() => false)) {
+      await printConfirmation.click();
+    }
 
     const suffix = randomUUID().slice(0, 8);
     const safeProfessional = normalized(professional).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'SEM-NOME';
