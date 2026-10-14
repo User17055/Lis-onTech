@@ -1,0 +1,21 @@
+{
+  "name": "lisontech-simplesvet-rpa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "install-browser": "playwright install --with-deps chromium",
+    "reconcile": "node simplesvet-reconcile.js",
+    "simplesvet": "node simplesvet-worker.js",
+    "sales": "node simplesvet-sales-worker.js",
+    "grooming-os": "node simplesvet-grooming-os.js",
+    "report": "node simplesvet-report.js",
+    "backfill-history": "node backfill-events-from-reports.js",
+    "smoke-test": "node smoke-test.js"
+  },
+  "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
+    "dotenv": "^16.4.7",
+    "pdf-lib": "^1.17.1",
+    "playwright": "^1.49.1"
+  }
+}
