@@ -137,6 +137,16 @@ try {
         ]);
     }
 
+    if ($action === 'grooming_queues_sync') {
+        $queues = $body['queues'] ?? null;
+        if (!is_array($queues)) apiOut(['ok' => false, 'error' => 'Lista de filas invalida'], 400);
+        apiOut(['ok' => true, 'queues' => svSalesSyncGroomingQueues($pdo, $queues)]);
+    }
+
+    if ($action === 'grooming_queues') {
+        apiOut(['ok' => true, 'queues' => svSalesGroomingQueues($pdo)]);
+    }
+
     if ($action === 'stats') {
         $counts = [];
         foreach ($pdo->query('SELECT status, COUNT(*) total FROM simplesvet_sale_jobs GROUP BY status')->fetchAll(PDO::FETCH_ASSOC) as $row) {

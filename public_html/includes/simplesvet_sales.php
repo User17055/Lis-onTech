@@ -75,6 +75,23 @@ function svSalesEnsureTables(PDO $pdo): void
         INSERT IGNORE INTO simplesvet_account_coordinator (id, mode)
         VALUES (1, 'normal')
     ");
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS simplesvet_grooming_queues (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            queue_key CHAR(64) NOT NULL,
+            queue_name VARCHAR(180) NOT NULL,
+            area_name VARCHAR(180) NOT NULL DEFAULT '',
+            enabled TINYINT(1) NOT NULL DEFAULT 0,
+            seen_count INT UNSIGNED NOT NULL DEFAULT 1,
+            last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_sv_grooming_queue_key (queue_key),
+            KEY idx_sv_grooming_queue_enabled (enabled),
+            KEY idx_sv_grooming_queue_seen (last_seen_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
 }
 
 function svSalesSettingsKey(array $cfg): string
@@ -147,6 +164,83 @@ function svSalesNormalize($value): string
     $value = mb_strtoupper(trim((string)$value), 'UTF-8');
     $ascii = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
     return preg_replace('/\s+/', ' ', $ascii !== false ? $ascii : $value) ?? $value;
+}
+
+function svSalesGroomingQueueKey(string $name, string $area): string
+{
+    return hash('sha256', svSalesNormalize($area) . '|' . svSalesNormalize($name));
+}
+
+function svSalesGroomingDefaultEnabled(string $name, string $area): bool
+{
+    $normalizedName = svSalesNormalize($name);
+    foreach (['CIRURGIA', 'CIRURGIAS', 'ATENDIMENTO 24', 'ATENDIMENTO 24HS'] as $blocked) {
+        if ($normalizedName === $blocked || str_contains($normalizedName, $blocked)) return false;
+    }
+    return svSalesNormalize($area) === 'BANHO E TOSA';
+}
+
+function svSalesGroomingQueues(PDO $pdo): array
+{
+    svSalesEnsureTables($pdo);
+    $rows = $pdo->query("SELECT queue_key, queue_name, area_name, enabled, seen_count, last_seen_at
+                           FROM simplesvet_grooming_queues
+                          ORDER BY area_name, queue_name")->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    return array_map(static function (array $row): array {
+        $row['enabled'] = (bool)$row['enabled'];
+        $row['seen_count'] = (int)$row['seen_count'];
+        return $row;
+    }, $rows);
+}
+
+function svSalesSyncGroomingQueues(PDO $pdo, array $queues): array
+{
+    svSalesEnsureTables($pdo);
+    $stmt = $pdo->prepare("
+        INSERT INTO simplesvet_grooming_queues (queue_key, queue_name, area_name, enabled)
+        VALUES (?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            queue_name=VALUES(queue_name), area_name=VALUES(area_name),
+            seen_count=seen_count+1, last_seen_at=NOW()
+    ");
+    $seen = [];
+    foreach (array_slice($queues, 0, 250) as $queue) {
+        if (!is_array($queue)) continue;
+        $name = mb_substr(trim((string)($queue['name'] ?? '')), 0, 180);
+        $area = mb_substr(trim((string)($queue['area'] ?? '')), 0, 180);
+        if ($name === '') continue;
+        $key = svSalesGroomingQueueKey($name, $area);
+        if (isset($seen[$key])) continue;
+        $seen[$key] = true;
+        $stmt->execute([$key, $name, $area, svSalesGroomingDefaultEnabled($name, $area) ? 1 : 0]);
+    }
+    return svSalesGroomingQueues($pdo);
+}
+
+function svSalesSaveGroomingQueueChoices(PDO $pdo, array $enabledKeys): int
+{
+    svSalesEnsureTables($pdo);
+    $valid = [];
+    foreach ($enabledKeys as $key) {
+        $key = strtolower(trim((string)$key));
+        if (preg_match('/^[a-f0-9]{64}$/', $key)) $valid[$key] = true;
+    }
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec('UPDATE simplesvet_grooming_queues SET enabled=0');
+        $changed = 0;
+        if ($valid) {
+            $marks = implode(',', array_fill(0, count($valid), '?'));
+            $stmt = $pdo->prepare("UPDATE simplesvet_grooming_queues SET enabled=1 WHERE queue_key IN ({$marks})");
+            $stmt->execute(array_keys($valid));
+            $changed = $stmt->rowCount();
+        }
+        $pdo->commit();
+        return $changed;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
 }
 
 function svSalesItemIdentity(array $item): array

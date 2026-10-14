@@ -55,6 +55,9 @@ const runDay = new Intl.DateTimeFormat('sv-SE', {
 }).format(new Date());
 const stateFile = path.join(stateDir, `${runDay}.json`);
 
+const groomingQueueKey = (name, area) => createHash('sha256')
+  .update(`${normalized(area)}|${normalized(name)}`).digest('hex');
+
 async function api(body) {
   let lastError;
   for (let attempt = 1; attempt <= 4; attempt++) {
@@ -331,19 +334,36 @@ async function processAppointment(page, professional, card, key, state) {
   }
 }
 
-async function findNext(page, state) {
+async function discoverQueues(page) {
+  const queues = [];
+  const columns = page.locator(required('SIMPLESVET_GROOMING_COLUMN_SELECTOR'));
+  for (let index = 0; index < await columns.count(); index++) {
+    const column = columns.nth(index);
+    const name = clean(await column.locator(required('SIMPLESVET_GROOMING_PROFESSIONAL_NAME_SELECTOR')).first().textContent().catch(() => ''));
+    const areaSelector = env('SIMPLESVET_GROOMING_AREA_SELECTOR');
+    const area = areaSelector
+      ? clean(await column.locator(areaSelector).first().textContent().catch(() => ''))
+      : '';
+    if (name) queues.push({ name, area });
+  }
+  return [...new Map(queues.map((queue) => [groomingQueueKey(queue.name, queue.area), queue])).values()];
+}
+
+async function findNext(page, state, queuePolicy) {
   const columns = page.locator(required('SIMPLESVET_GROOMING_COLUMN_SELECTOR'));
   for (let columnIndex = 0; columnIndex < await columns.count(); columnIndex++) {
     const column = columns.nth(columnIndex);
     const areaSelector = env('SIMPLESVET_GROOMING_AREA_SELECTOR');
-    if (areaSelector) {
-      const area = normalized(await column.locator(areaSelector).first().textContent().catch(() => ''));
-      if (area !== areaName) continue;
-    }
+    const area = areaSelector
+      ? clean(await column.locator(areaSelector).first().textContent().catch(() => ''))
+      : '';
     const professional = clean(await column.locator(required('SIMPLESVET_GROOMING_PROFESSIONAL_NAME_SELECTOR')).first().textContent());
     const normalizedProfessional = normalized(professional);
-    if (excludedProfessionals.some((excluded) => normalizedProfessional === excluded || normalizedProfessional.includes(excluded))) {
-      console.log(`OS_BANHO_TOSA coluna ignorada profissional="${professional}"`);
+    const policy = queuePolicy.get(groomingQueueKey(professional, area));
+    const fallbackBlocked = excludedProfessionals.some((excluded) => normalizedProfessional === excluded || normalizedProfessional.includes(excluded));
+    const enabled = policy ? policy.enabled === true : normalized(area) === areaName && !fallbackBlocked;
+    if (!enabled) {
+      console.log(`OS_BANHO_TOSA fila desativada profissional="${professional}" area="${area}"`);
       continue;
     }
     const cards = column.locator(required('SIMPLESVET_GROOMING_APPOINTMENT_SELECTOR'));
@@ -394,19 +414,30 @@ try {
   if (todaySelector) await page.locator(todaySelector).first().click();
   await page.locator(required('SIMPLESVET_GROOMING_COLUMN_SELECTOR')).first().waitFor({ state: 'visible', timeout: 60000 });
 
-  const state = await loadState();
-  let processed = 0;
-  while (true) {
-    if (leaseError) throw leaseError;
-    const next = await findNext(page, state);
-    if (!next) break;
-    await processAppointment(page, next.professional, next.card, next.key, state);
-    processed++;
-    await api({ action: 'grooming_heartbeat', lease_token: leaseToken });
-    if (maxItems && processed >= maxItems) break;
+  const discoveredQueues = await discoverQueues(page);
+  const syncedQueues = await api({ action: 'grooming_queues_sync', queues: discoveredQueues });
+  const queuePolicy = new Map((syncedQueues.queues || []).map((queue) => [queue.queue_key, queue]));
+  console.log(`OS_BANHO_TOSA filas sincronizadas total=${discoveredQueues.length} ativas=${[...queuePolicy.values()].filter((queue) => queue.enabled).length}`);
+
+  if (env('SIMPLESVET_GROOMING_DISCOVERY_ONLY', '0') === '1') {
+    completed = true;
+    console.log('OS_BANHO_TOSA descoberta concluida; nenhum documento foi gerado');
+  } else {
+
+    const state = await loadState();
+    let processed = 0;
+    while (true) {
+      if (leaseError) throw leaseError;
+      const next = await findNext(page, state, queuePolicy);
+      if (!next) break;
+      await processAppointment(page, next.professional, next.card, next.key, state);
+      processed++;
+      await api({ action: 'grooming_heartbeat', lease_token: leaseToken });
+      if (maxItems && processed >= maxItems) break;
+    }
+    completed = true;
+    console.log(`OS_BANHO_TOSA_FINALIZADA total=${processed}`);
   }
-  completed = true;
-  console.log(`OS_BANHO_TOSA_FINALIZADA total=${processed}`);
 } finally {
   if (heartbeat) clearInterval(heartbeat);
   if (browser) await browser.close().catch(() => undefined);
