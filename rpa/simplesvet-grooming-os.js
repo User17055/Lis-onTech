@@ -470,6 +470,7 @@ async function findNext(page, state, queuePolicy) {
       continue;
     }
     const cards = column.locator(required('SIMPLESVET_GROOMING_APPOINTMENT_SELECTOR'));
+    const candidates = [];
     for (let cardIndex = 0; cardIndex < await cards.count(); cardIndex++) {
       const card = cards.nth(cardIndex);
       const statusSelector = env('SIMPLESVET_GROOMING_STATUS_SELECTOR');
@@ -482,7 +483,25 @@ async function findNext(page, state, queuePolicy) {
       const identity = await card.getAttribute(identityAttribute) || clean(await card.innerText());
       const key = createHash('sha256').update(`${runDay}|${professional}|${identity}`).digest('hex');
       if (state.appointments[key]) continue;
-      return { professional, card, key };
+      const startAttribute = env('SIMPLESVET_GROOMING_START_ATTRIBUTE', 'data-timestart');
+      const scheduledAt = clean(await card.getAttribute(startAttribute) || '');
+      const timestamp = Date.parse(scheduledAt);
+      const position = await card.boundingBox();
+      candidates.push({
+        professional,
+        cardIndex,
+        key,
+        scheduledAt,
+        timestamp: Number.isFinite(timestamp) ? timestamp : Number.MAX_SAFE_INTEGER,
+        top: position?.y ?? Number.MAX_SAFE_INTEGER,
+      });
+    }
+    candidates.sort((left, right) => left.timestamp - right.timestamp
+      || left.top - right.top
+      || left.cardIndex - right.cardIndex);
+    if (candidates.length) {
+      const selected = candidates[0];
+      return { ...selected, card: cards.nth(selected.cardIndex) };
     }
   }
   return null;
@@ -544,6 +563,7 @@ try {
       if (leaseError) throw leaseError;
       const next = await findNext(page, state, queuePolicy);
       if (!next) break;
+      console.log(`OS_BANHO_TOSA proximo profissional="${next.professional}" horario="${next.scheduledAt || 'nao informado'}"`);
       await processAppointment(page, next.professional, next.card, next.key, state);
       processed++;
       await api({ action: 'grooming_heartbeat', lease_token: leaseToken });
