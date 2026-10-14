@@ -15,13 +15,20 @@ try {
     $icon.Text = 'Lis-onTech - O.S. Banho e Tosa'
     $icon.Visible = $true
 
+    function Start-PrintAgent {
+        $worker = Join-Path $PSScriptRoot 'grooming_print_agent.ps1'
+        if (-not (Test-Path -LiteralPath $worker)) { throw "Agente de impressao nao encontrado: $worker" }
+        Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $worker + '"')) -WindowStyle Hidden
+    }
+    Start-PrintAgent
+
     $menu = New-Object Windows.Forms.ContextMenuStrip
-    $statusItem = $menu.Items.Add('Agente ativo - rotina diaria as 05:00')
+    $statusItem = $menu.Items.Add('Agente de impressao conectado a VPS')
     $statusItem.Enabled = $false
     [void]$menu.Items.Add('-')
     $panelItem = $menu.Items.Add('Abrir painel')
     $folderItem = $menu.Items.Add('Abrir pasta de PDFs')
-    $runItem = $menu.Items.Add('Executar agora')
+    $runItem = $menu.Items.Add('Verificar fila agora')
     [void]$menu.Items.Add('-')
     $exitItem = $menu.Items.Add('Ocultar ate o proximo login')
     $icon.ContextMenuStrip = $menu
@@ -34,9 +41,8 @@ try {
     })
     $runItem.Add_Click({
         try {
-            $worker = Join-Path $PSScriptRoot 'simplesvet_grooming.ps1'
-            Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $worker + '"')) -WindowStyle Hidden
-            $icon.ShowBalloonTip(4000, 'Lis-onTech', 'A rotina de O.S. foi iniciada.', [Windows.Forms.ToolTipIcon]::Info)
+            Start-PrintAgent
+            $icon.ShowBalloonTip(4000, 'Lis-onTech', 'Fila de impressao conectada.', [Windows.Forms.ToolTipIcon]::Info)
         } catch {
             [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Lis-onTech', 'OK', 'Error') | Out-Null
         }
@@ -48,7 +54,7 @@ try {
         $context.ExitThread()
     })
     $icon.Add_DoubleClick({ Start-Process 'https://andrejrs.com.br/painel/?pagina=config' })
-    $icon.ShowBalloonTip(5000, 'Lis-onTech', 'Agente de O.S. ativo em segundo plano.', [Windows.Forms.ToolTipIcon]::Info)
+    $icon.ShowBalloonTip(5000, 'Lis-onTech', 'Agente de impressao conectado a VPS.', [Windows.Forms.ToolTipIcon]::Info)
     [Windows.Forms.Application]::Run($context)
 } finally {
     if ($icon) { $icon.Visible = $false; $icon.Dispose() }

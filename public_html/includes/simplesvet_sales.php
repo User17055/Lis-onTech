@@ -92,6 +92,29 @@ function svSalesEnsureTables(PDO $pdo): void
             KEY idx_sv_grooming_queue_seen (last_seen_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ");
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS simplesvet_grooming_print_jobs (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            dedupe_key CHAR(64) NOT NULL,
+            professional_name VARCHAR(180) NOT NULL DEFAULT '',
+            file_name VARCHAR(220) NOT NULL,
+            pdf_data LONGBLOB NOT NULL,
+            status VARCHAR(24) NOT NULL DEFAULT 'pending',
+            attempts INT UNSIGNED NOT NULL DEFAULT 0,
+            lease_token CHAR(36) NULL,
+            claimed_by VARCHAR(180) NULL,
+            claimed_at DATETIME NULL,
+            printed_at DATETIME NULL,
+            expires_at DATETIME NOT NULL,
+            last_error TEXT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_sv_grooming_print_dedupe (dedupe_key),
+            KEY idx_sv_grooming_print_queue (status, created_at),
+            KEY idx_sv_grooming_print_expiry (expires_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
 }
 
 function svSalesSettingsKey(array $cfg): string

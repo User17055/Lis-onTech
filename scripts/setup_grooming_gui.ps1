@@ -80,7 +80,7 @@ $title.Location = New-Object Drawing.Point(24, 20)
 $form.Controls.Add($title)
 
 $description = New-Object Windows.Forms.Label
-$description.Text = 'Escolha a impressora deste computador. O instalador cuidara das dependencias, da configuracao e da tarefa diaria das 05:00.'
+$description.Text = 'Escolha a impressora deste computador. A VPS gera as O.S. e este agente imprime automaticamente em segundo plano.'
 $description.Location = New-Object Drawing.Point(27, 62)
 $description.Size = New-Object Drawing.Size(580, 48)
 $form.Controls.Add($description)
@@ -189,7 +189,7 @@ $installButton.Add_Click({
         Add-Log "Configurando a impressora $selectedPrinter..."
         & (Join-Path $installRoot 'scripts\configure_grooming_printer.ps1') -PrinterName $selectedPrinter -ViewerPath $viewer | ForEach-Object { Add-Log $_ }
 
-        Add-Log 'Criando a execucao automatica das 05:00...'
+        Add-Log 'Conectando o agente de impressao a VPS...'
         & (Join-Path $installRoot 'scripts\install_grooming_task.ps1') | ForEach-Object { Add-Log $_ }
 
         Add-Log 'Iniciando o icone do agente ao lado do relogio...'

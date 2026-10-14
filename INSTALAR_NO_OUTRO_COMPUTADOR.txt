@@ -7,8 +7,9 @@ LIS-ONTECH - AGENTE DE O.S. BANHO E TOSA
 5. Ao concluir, use Imprimir pagina de teste para conferir.
 
 O instalador verifica e tenta instalar automaticamente o Node.js e o
-SumatraPDF. Ele tambem configura a impressora e cria a execucao diaria das
-05:00. Nao e necessario abrir PowerShell ou digitar comandos.
+SumatraPDF. A VPS gera as O.S. as 05:00 e envia os PDFs para este agente,
+que imprime automaticamente. Nao e necessario abrir PowerShell ou digitar
+comandos.
 
 Ao fechar o instalador, o agente continua em segundo plano no icone da
 area de notificacoes, perto do relogio. Clique duas vezes no icone para

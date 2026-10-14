@@ -31,12 +31,11 @@ if (env('SIMPLESVET_GROOMING_ENABLED', '0') !== '1') {
   console.log('OS_BANHO_TOSA desativada (SIMPLESVET_GROOMING_ENABLED=0)');
   process.exit(0);
 }
-if (process.platform !== 'win32' && env('SIMPLESVET_GROOMING_ALLOW_NON_WINDOWS', '0') !== '1') {
-  throw new Error('A rotina de O.S. deve rodar no Windows conectado a impressora');
-}
-
 const queueUrl = required('SIMPLESVET_SALES_QUEUE_URL');
 const apiToken = required('API_BEARER_TOKEN');
+const runMode = env('SIMPLESVET_GROOMING_MODE', process.platform === 'win32' ? 'local' : 'server').toLowerCase();
+if (!['local', 'server'].includes(runMode)) throw new Error('SIMPLESVET_GROOMING_MODE deve ser local ou server');
+if (runMode === 'local' && process.platform !== 'win32') throw new Error('O modo local exige Windows conectado a impressora');
 const outputDir = path.resolve(env('SIMPLESVET_GROOMING_PDF_DIR', path.join(root, 'storage', 'grooming-os')));
 const stateDir = path.join(outputDir, '.state');
 const retentionHours = Math.max(1, Number(env('SIMPLESVET_GROOMING_RETENTION_HOURS', '48')) || 48);
@@ -191,6 +190,19 @@ async function printPdf(pdfPath) {
   await execFileAsync('powershell.exe', args, { timeout: 120000, windowsHide: true });
 }
 
+async function enqueuePdf(pdfPath, professional, dedupeKey) {
+  const pdfBytes = await fsp.readFile(pdfPath);
+  const result = await api({
+    action: 'grooming_print_enqueue',
+    dedupe_key: dedupeKey,
+    professional,
+    file_name: path.basename(pdfPath),
+    pdf_base64: pdfBytes.toString('base64'),
+    retention_hours: retentionHours,
+  });
+  return result.job_id;
+}
+
 async function selectDocument(page) {
   const selector = env('SIMPLESVET_GROOMING_DOCUMENT_SELECT_SELECTOR');
   if (!selector) {
@@ -275,6 +287,8 @@ async function processAppointment(page, professional, card, key, state) {
     await page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first().click();
     const clientPage = await clientPopupPromise;
     await clientPage.waitForLoadState('domcontentloaded', { timeout: 60000 });
+    state.appointments[key] = { ...state.appointments[key], client_url: clientPage.url() };
+    await saveState(state);
     const timelineSelector = env('SIMPLESVET_GROOMING_DOCUMENT_TIMELINE_SELECTOR', '.timeline.documento');
     const beforeDocumentIds = await clientPage.locator(timelineSelector)
       .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
@@ -297,6 +311,8 @@ async function processAppointment(page, professional, card, key, state) {
       .evaluateAll((items) => items.map((item) => item.id).filter(Boolean));
     const savedDocumentId = afterDocumentIds.find((id) => !beforeDocumentIds.includes(id));
     if (!savedDocumentId) throw new Error('O documento foi salvo, mas nao apareceu no historico do animal');
+    state.appointments[key] = { ...state.appointments[key], document_id: savedDocumentId };
+    await saveState(state);
     await clientPage.locator(`[id="${savedDocumentId}"]`).click();
     await clientPage.locator(required('SIMPLESVET_GROOMING_DOCUMENT_GENERATE_SELECTOR')).first()
       .waitFor({ state: 'visible', timeout: 30000 });
@@ -321,19 +337,27 @@ async function processAppointment(page, professional, card, key, state) {
       await fsp.unlink(source).catch(() => undefined);
     }
 
-    state.appointments[key] = { ...state.appointments[key], status: printEnabled ? 'printing' : 'generated', pdf: destination };
+    state.appointments[key] = { ...state.appointments[key], status: printEnabled ? (runMode === 'server' ? 'queueing' : 'printing') : 'generated', pdf: destination };
     await saveState(state);
     if (printEnabled) {
-      await printPdf(destination);
-      state.appointments[key] = { ...state.appointments[key], status: 'printed', completed_at: new Date().toISOString() };
+      if (runMode === 'server') {
+        const printJobId = await enqueuePdf(destination, professional, key);
+        state.appointments[key] = { ...state.appointments[key], status: 'queued_for_print', print_job_id: printJobId, completed_at: new Date().toISOString() };
+      } else {
+        await printPdf(destination);
+        state.appointments[key] = { ...state.appointments[key], status: 'printed', completed_at: new Date().toISOString() };
+      }
       await saveState(state);
     }
-    console.log(`OS_BANHO_TOSA_OK profissional="${professional}" arquivo="${path.basename(destination)}" impresso=${printEnabled}`);
+    console.log(`OS_BANHO_TOSA_OK profissional="${professional}" arquivo="${path.basename(destination)}" destino=${printEnabled ? runMode : 'somente-pdf'}`);
     await clientPage.close().catch(() => undefined);
     await closeAppointment(page);
   } catch (error) {
+    const canRetryQueue = runMode === 'server'
+      && ['queueing', 'pending_print_queue'].includes(state.appointments[key]?.status)
+      && state.appointments[key]?.pdf;
     state.appointments[key] = {
-      ...state.appointments[key], status: 'manual_review', error: clean(error?.message || error),
+      ...state.appointments[key], status: canRetryQueue ? 'pending_print_queue' : 'manual_review', error: clean(error?.message || error),
       failed_at: new Date().toISOString(),
     };
     await saveState(state);
@@ -408,11 +432,13 @@ try {
 
   const remoteConfig = await api({ action: 'config' });
   if (!remoteConfig.configured || !remoteConfig.settings) throw new Error('Conta Bot Chico nao configurada no painel');
-  browser = await chromium.launch({
-    headless: false,
-    channel: env('SIMPLESVET_GROOMING_BROWSER_CHANNEL', 'chrome'),
-    args: ['--kiosk-printing'],
-  });
+  const browserOptions = {
+    headless: env('SIMPLESVET_GROOMING_HEADLESS', runMode === 'server' ? '1' : '0') === '1',
+    args: runMode === 'local' ? ['--kiosk-printing'] : ['--no-sandbox'],
+  };
+  const browserChannel = env('SIMPLESVET_GROOMING_BROWSER_CHANNEL');
+  if (browserChannel && runMode === 'local') browserOptions.channel = browserChannel;
+  browser = await chromium.launch(browserOptions);
   const context = await browser.newContext({ locale: 'pt-BR', acceptDownloads: true });
   const page = await context.newPage();
   await login(page, remoteConfig.settings);
@@ -432,6 +458,15 @@ try {
   } else {
 
     const state = await loadState();
+    for (const [appointmentKey, appointment] of Object.entries(state.appointments)) {
+      if (appointment?.status !== 'pending_print_queue' || !appointment.pdf) continue;
+      const printJobId = await enqueuePdf(appointment.pdf, appointment.professional || '', appointmentKey);
+      state.appointments[appointmentKey] = {
+        ...appointment, status: 'queued_for_print', print_job_id: printJobId,
+        completed_at: new Date().toISOString(), error: null,
+      };
+      await saveState(state);
+    }
     let processed = 0;
     while (true) {
       if (leaseError) throw leaseError;

@@ -8,6 +8,7 @@
     "simplesvet": "node simplesvet-worker.js",
     "sales": "node simplesvet-sales-worker.js",
     "grooming-os": "node simplesvet-grooming-os.js",
+    "grooming-print-agent": "node grooming-print-agent.js",
     "report": "node simplesvet-report.js",
     "backfill-history": "node backfill-events-from-reports.js",
     "smoke-test": "node smoke-test.js"

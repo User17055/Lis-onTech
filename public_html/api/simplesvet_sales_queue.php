@@ -23,6 +23,8 @@ $action = strtolower(trim((string)($body['action'] ?? '')));
 $maxAttempts = max(1, min(20, (int)cfg($cfg, 'SIMPLESVET_SALES_MAX_ATTEMPTS', '5')));
 
 try {
+    $pdo->exec("DELETE FROM simplesvet_grooming_print_jobs WHERE expires_at < NOW()");
+
     if (in_array($action, ['grooming_request', 'grooming_heartbeat', 'grooming_release', 'coordinator_status'], true)) {
         $leaseSeconds = max(120, min(1800, (int)cfg($cfg, 'SIMPLESVET_GROOMING_LEASE_SECONDS', '600')));
         $waitingLeaseSeconds = max(30, min(180, (int)cfg($cfg, 'SIMPLESVET_GROOMING_WAITING_LEASE_SECONDS', '90')));
@@ -145,6 +147,92 @@ try {
 
     if ($action === 'grooming_queues') {
         apiOut(['ok' => true, 'queues' => svSalesGroomingQueues($pdo)]);
+    }
+
+    if ($action === 'grooming_print_enqueue') {
+        $dedupeKey = strtolower(trim((string)($body['dedupe_key'] ?? '')));
+        $professional = mb_substr(trim((string)($body['professional'] ?? '')), 0, 180);
+        $fileName = mb_substr(basename((string)($body['file_name'] ?? 'os-banho-tosa.pdf')), 0, 220);
+        $encoded = (string)($body['pdf_base64'] ?? '');
+        if (!preg_match('/^[a-f0-9]{64}$/', $dedupeKey)) apiOut(['ok' => false, 'error' => 'Chave da impressao invalida'], 400);
+        if ($encoded === '' || strlen($encoded) > 16000000) apiOut(['ok' => false, 'error' => 'PDF ausente ou muito grande'], 400);
+        $pdf = base64_decode($encoded, true);
+        if ($pdf === false || strlen($pdf) < 5 || substr($pdf, 0, 5) !== '%PDF-') {
+            apiOut(['ok' => false, 'error' => 'Arquivo PDF invalido'], 400);
+        }
+        $retentionHours = max(1, min(168, (int)($body['retention_hours'] ?? 48)));
+        $expiresAt = date('Y-m-d H:i:s', time() + ($retentionHours * 3600));
+        $stmt = $pdo->prepare("
+            INSERT INTO simplesvet_grooming_print_jobs
+                (dedupe_key, professional_name, file_name, pdf_data, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)
+        ");
+        $stmt->bindValue(1, $dedupeKey);
+        $stmt->bindValue(2, $professional);
+        $stmt->bindValue(3, $fileName);
+        $stmt->bindValue(4, $pdf, PDO::PARAM_LOB);
+        $stmt->bindValue(5, $expiresAt);
+        $stmt->execute();
+        apiOut(['ok' => true, 'job_id' => (int)$pdo->lastInsertId(), 'queued' => $stmt->rowCount() > 0]);
+    }
+
+    if ($action === 'grooming_print_claim') {
+        $agent = mb_substr(trim((string)($body['agent'] ?? 'Windows')), 0, 180);
+        $pdo->beginTransaction();
+        $pdo->exec("UPDATE simplesvet_grooming_print_jobs
+                       SET status='retry', lease_token=NULL, claimed_by=NULL, claimed_at=NULL,
+                           last_error='Reserva de impressao expirou'
+                     WHERE status='printing' AND claimed_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)");
+        $job = $pdo->query("SELECT id, file_name, professional_name, pdf_data
+                              FROM simplesvet_grooming_print_jobs
+                             WHERE status IN ('pending','retry') AND attempts < 5
+                             ORDER BY created_at, id LIMIT 1 FOR UPDATE")->fetch(PDO::FETCH_ASSOC);
+        if (!$job) {
+            $pdo->commit();
+            apiOut(['ok' => true, 'job' => null]);
+        }
+        $lease = svSalesUuid();
+        $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
+                                 SET status='printing', attempts=attempts+1, lease_token=?, claimed_by=?, claimed_at=NOW(), last_error=NULL
+                               WHERE id=?");
+        $stmt->execute([$lease, $agent, (int)$job['id']]);
+        $pdo->commit();
+        apiOut(['ok' => true, 'job' => [
+            'id' => (int)$job['id'], 'lease_token' => $lease,
+            'file_name' => (string)$job['file_name'],
+            'professional' => (string)$job['professional_name'],
+            'pdf_base64' => base64_encode((string)$job['pdf_data']),
+        ]]);
+    }
+
+    if (in_array($action, ['grooming_print_complete', 'grooming_print_fail'], true)) {
+        $id = (int)($body['id'] ?? 0);
+        $lease = trim((string)($body['lease_token'] ?? ''));
+        if ($id <= 0 || $lease === '') apiOut(['ok' => false, 'error' => 'Reserva de impressao invalida'], 400);
+        if ($action === 'grooming_print_complete') {
+            $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
+                                     SET status='printed', printed_at=NOW(), lease_token=NULL, last_error=NULL
+                                   WHERE id=? AND status='printing' AND lease_token=?");
+            $stmt->execute([$id, $lease]);
+        } else {
+            $message = mb_substr(trim((string)($body['error'] ?? 'Falha na impressao')), 0, 2000);
+            $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
+                                     SET status=IF(attempts >= 5, 'manual_review', 'retry'),
+                                         lease_token=NULL, claimed_by=NULL, claimed_at=NULL, last_error=?
+                                   WHERE id=? AND status='printing' AND lease_token=?");
+            $stmt->execute([$message, $id, $lease]);
+        }
+        if ($stmt->rowCount() !== 1) apiOut(['ok' => false, 'error' => 'Trabalho de impressao nao encontrado'], 409);
+        apiOut(['ok' => true]);
+    }
+
+    if ($action === 'grooming_print_stats') {
+        $counts = [];
+        foreach ($pdo->query('SELECT status, COUNT(*) total FROM simplesvet_grooming_print_jobs GROUP BY status')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $counts[(string)$row['status']] = (int)$row['total'];
+        }
+        apiOut(['ok' => true, 'jobs' => $counts]);
     }
 
     if ($action === 'stats') {
