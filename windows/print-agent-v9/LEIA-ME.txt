@@ -1,0 +1,14 @@
+LIS-ONTECH - AGENTE PERMANENTE DE IMPRESSAO V9
+
+1. Extraia todo o arquivo ZIP.
+2. Clique duas vezes em INICIAR_INSTALACAO.vbs.
+3. Aceite a permissao de administrador.
+4. Escolha a impressora instalada neste computador.
+5. Clique em Instalar agente permanente.
+
+O agente funciona como servico automatico do Windows. Ele inicia junto com
+o computador, nao depende do navegador e reinicia sozinho se houver falha.
+O icone perto do relogio e apenas um monitor; fechar o icone nao interrompe
+o servico.
+
+O instalador desativa o agente antigo, mas preserva seus arquivos.
