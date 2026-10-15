@@ -325,8 +325,9 @@ namespace LisOnTech.PrintAgentV9
             menu.Items.Add("Abrir registros", null, delegate { Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LisOnTech", "PrintAgentV9")); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Ocultar icone", null, delegate { ExitThread(); });
+            var brandIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             _icon = new NotifyIcon {
-                Icon = SystemIcons.Information, Text = "Lis-onTech - Impressao permanente",
+                Icon = brandIcon, Text = "Lis-onTech - Impressao permanente",
                 Visible = true, ContextMenuStrip = menu
             };
             _icon.DoubleClick += delegate { Process.Start("https://andrejrs.com.br/painel/?pagina=simplesvet"); };

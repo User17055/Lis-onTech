@@ -71,6 +71,7 @@ $form.ClientSize = New-Object Drawing.Size(610, 330)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.Font = New-Object Drawing.Font('Segoe UI', 10)
+$form.Icon = [Drawing.Icon]::ExtractAssociatedIcon((Join-Path $sourceRoot 'LisOnTechPrintAgent.exe'))
 
 $title = New-Object Windows.Forms.Label
 $title.Text = 'Impressao permanente de O.S.'
@@ -78,6 +79,13 @@ $title.Font = New-Object Drawing.Font('Segoe UI Semibold', 18)
 $title.AutoSize = $true
 $title.Location = New-Object Drawing.Point(24, 20)
 $form.Controls.Add($title)
+
+$brand = New-Object Windows.Forms.PictureBox
+$brand.Image = $form.Icon.ToBitmap()
+$brand.SizeMode = 'Zoom'
+$brand.Location = New-Object Drawing.Point(530, 14)
+$brand.Size = New-Object Drawing.Size(52, 52)
+$form.Controls.Add($brand)
 
 $description = New-Object Windows.Forms.Label
 $description.Text = 'Esta versao funciona como servico do Windows, inicia com o computador e reinicia sozinha se houver falha.'
