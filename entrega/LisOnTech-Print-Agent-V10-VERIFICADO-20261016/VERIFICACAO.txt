@@ -1,0 +1,21 @@
+LIS-ONTECH - VERIFICACAO DO PACOTE V10
+Data: 16/10/2026
+
+APROVADO NOS TESTES SEM IMPRESSAO:
+- Executavel V10 compilado sem erros.
+- Script do instalador validado pelo analisador do PowerShell.
+- Impressora EPSON L3250 localizada e disponivel no Windows.
+- Visualizador de PDF localizado.
+- Comunicacao autenticada com a API da VPS concluida (autoteste codigo 0).
+- Fila consultada antes do empacotamento: 77 concluidas e 0 pendentes.
+- O pacote nao contem config.env temporario e nao envia O.S. durante o autoteste.
+
+COMPORTAMENTO DE SEGURANCA:
+- Confirma "impressa" somente depois que o trabalho aparece e termina na fila
+  de impressao do Windows.
+- Qualquer falha vai para "Verificar impressao" e nao e repetida automaticamente.
+- A instalacao substitui o servico V9 sem recolocar O.S. antigas na fila.
+
+OBSERVACAO:
+O autoteste nao usa papel. A confirmacao da saida fisica depende da impressora,
+do cabo/rede, de papel e de tinta no momento em que uma nova O.S. for recebida.

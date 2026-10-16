@@ -20,6 +20,25 @@ function Set-ConfigValue([string]$Content, [string]$Name, [string]$Value) {
 function Install-Agent([string]$PrinterName) {
     $printer = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $PrinterName } | Select-Object -First 1
     if (-not $printer) { throw "Impressora nao encontrada: $PrinterName" }
+
+    # Encerra a versao instalada antes de substituir o executavel. O Windows
+    # mantem o arquivo do servico e o monitor da bandeja bloqueados enquanto
+    # eles estao em execucao.
+    foreach ($taskName in @('Lis-onTech - Agente de Impressao', 'Lis-onTech - Agente na bandeja', 'Lis-onTech - Monitor de Impressao V9')) {
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($taskName -ne 'Lis-onTech - Monitor de Impressao V9') {
+            Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
+        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    }
+    Get-CimInstance Win32_Process | Where-Object {
+        ($_.CommandLine -and $_.CommandLine -like '*LisOnTech*GroomingAgent*') -or
+        ($_.ExecutablePath -and $_.ExecutablePath -eq $agentExe)
+    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
     New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $sourceRoot 'LisOnTechPrintAgent.exe') -Destination $agentExe -Force
     Copy-Item -LiteralPath (Join-Path $sourceRoot 'SumatraPDF.exe') -Destination (Join-Path $installRoot 'SumatraPDF.exe') -Force
@@ -36,21 +55,12 @@ function Install-Agent([string]$PrinterName) {
         throw "O autoteste nao conseguiu acessar a impressora ou o servidor. Consulte $env:ProgramData\LisOnTech\PrintAgentV9\agent.log"
     }
 
-    foreach ($taskName in @('Lis-onTech - Agente de Impressao', 'Lis-onTech - Agente na bandeja')) {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
-    }
-    Get-CimInstance Win32_Process | Where-Object {
-        $_.CommandLine -and $_.CommandLine -like '*LisOnTech*GroomingAgent*'
-    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
     if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
-        Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
         & sc.exe delete $serviceName | Out-Null
         Start-Sleep -Seconds 2
     }
     $binary = '"' + $agentExe + '" --service'
-    & sc.exe create $serviceName binPath= $binary start= auto DisplayName= 'Lis-onTech - Impressao Permanente V9' | Out-Null
+    & sc.exe create $serviceName binPath= $binary start= auto DisplayName= 'Lis-onTech - Impressao Permanente V10' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel criar o servico (codigo $LASTEXITCODE)." }
     & sc.exe description $serviceName 'Recebe da VPS e imprime O.S. Banho e Tosa mesmo sem o painel aberto.' | Out-Null
     & sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
@@ -65,7 +75,7 @@ function Install-Agent([string]$PrinterName) {
 }
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'Lis-onTech - Novo Agente Permanente V9'
+$form.Text = 'Lis-onTech - Agente Permanente V10'
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = New-Object Drawing.Size(610, 330)
 $form.FormBorderStyle = 'FixedDialog'
@@ -88,7 +98,7 @@ $brand.Size = New-Object Drawing.Size(52, 52)
 $form.Controls.Add($brand)
 
 $description = New-Object Windows.Forms.Label
-$description.Text = 'Esta versao funciona como servico do Windows, inicia com o computador e reinicia sozinha se houver falha.'
+$description.Text = 'Esta versao confirma a conclusao na fila do Windows. Se houver duvida, envia para verificacao em vez de repetir a O.S.'
 $description.Location = New-Object Drawing.Point(27, 65)
 $description.Size = New-Object Drawing.Size(550, 45)
 $form.Controls.Add($description)
@@ -138,8 +148,8 @@ $install.Add_Click({
         $status.Text = 'Instalando e iniciando o servico...'
         [Windows.Forms.Application]::DoEvents()
         Install-Agent -PrinterName $selected
-        $status.Text = 'Concluido. O servico esta ativo permanentemente.'
-        [Windows.Forms.MessageBox]::Show('Agente permanente instalado e iniciado com sucesso.', 'Lis-onTech', 'OK', 'Information') | Out-Null
+        $status.Text = 'Concluido. Agente V10 ativo e conectado.'
+        [Windows.Forms.MessageBox]::Show('Agente V10 instalado, testado e iniciado com sucesso.', 'Lis-onTech', 'OK', 'Information') | Out-Null
     } catch {
         $status.Text = 'Falha: ' + $_.Exception.Message
         [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Falha na instalacao', 'OK', 'Error') | Out-Null

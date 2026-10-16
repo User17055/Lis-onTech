@@ -1,0 +1,22 @@
+LIS-ONTECH - AGENTE PERMANENTE DE IMPRESSAO V10
+
+1. Extraia todo o arquivo ZIP.
+2. Clique duas vezes em INICIAR_INSTALACAO.vbs.
+3. Aceite a permissao de administrador.
+4. Escolha a impressora instalada neste computador.
+5. Clique em Instalar agente permanente.
+
+O agente funciona como servico automatico do Windows. Ele inicia junto com
+o computador, nao depende do navegador e reinicia sozinho se houver falha.
+O icone perto do relogio e apenas um monitor; fechar o icone nao interrompe
+o servico.
+
+Esta versao acompanha a fila de impressao do Windows. Uma O.S. so recebe a
+confirmacao "impressa" depois que o trabalho termina na fila. Se o resultado
+ficar incerto, a venda vai para verificacao manual e nao e repetida sozinha.
+
+Os PDFs novos incluem nome do pet, tipo do documento (COMANDA ou OS),
+tosadora, data e hora.
+
+O instalador substitui o agente V9 e desativa o agente antigo. Ele nao recoloca
+O.S. antigas na fila e preserva os arquivos existentes.

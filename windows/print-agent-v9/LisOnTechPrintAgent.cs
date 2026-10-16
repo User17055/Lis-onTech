@@ -14,9 +14,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Lis-onTech Print Agent")]
-[assembly: System.Reflection.AssemblyProduct("Lis-onTech Print Agent V9")]
+[assembly: System.Reflection.AssemblyProduct("Lis-onTech Print Agent V10")]
 [assembly: System.Reflection.AssemblyCompany("Lis-onTech")]
-[assembly: System.Reflection.AssemblyVersion("9.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("10.0.0.0")]
 [assembly: System.Runtime.InteropServices.Guid("3f4c78eb-0937-4b2c-b291-bf75164f89ae")]
 
 namespace LisOnTech.PrintAgentV9
@@ -161,7 +161,7 @@ namespace LisOnTech.PrintAgentV9
             _viewer = Required("SIMPLESVET_GROOMING_PDF_VIEWER");
             _pollSeconds = Math.Max(5, Number("SIMPLESVET_GROOMING_PRINT_POLL_SECONDS", 15));
             _retentionHours = Math.Max(1, Number("SIMPLESVET_GROOMING_RETENTION_HOURS", 48));
-            _agentName = Environment.MachineName + "-SERVICO-V9";
+            _agentName = Environment.MachineName + "-SERVICO-V10";
             if (!File.Exists(_viewer)) throw new InvalidOperationException("Visualizador PDF nao encontrado: " + _viewer);
         }
 
@@ -222,13 +222,16 @@ namespace LisOnTech.PrintAgentV9
                 }
                 Api(new Dictionary<string, object> {
                     { "action", "grooming_print_complete" }, { "id", id }, { "lease_token", lease },
-                    { "printer", _printer }, { "verification", repeated ? "service_receipt" : "windows_service" }
+                    { "printer", _printer }, { "verification", "windows_spooler_completed" }
                 });
                 Log("IMPRESSAO_OK id=" + id + " arquivo=\"" + safeName + "\" repetida=" + repeated);
             }
             catch (Exception ex)
             {
-                try { Api(new Dictionary<string, object> { { "action", "grooming_print_fail" }, { "id", id }, { "lease_token", lease }, { "error", Clean(ex.Message) } }); } catch { }
+                try { Api(new Dictionary<string, object> {
+                    { "action", "grooming_print_fail" }, { "id", id }, { "lease_token", lease },
+                    { "error", Clean(ex.Message) }, { "manual_review", true }
+                }); } catch { }
                 Log("IMPRESSAO_ERRO id=" + id + " erro=\"" + Clean(ex.Message) + "\"");
             }
             Purge();
@@ -254,16 +257,69 @@ namespace LisOnTech.PrintAgentV9
         private void Print(string pdfPath)
         {
             AssertPrinterReady();
+            var initial = GetPrinterSnapshot();
             var arguments = "-print-to \"" + _printer.Replace("\"", "") + "\" -silent \"" + pdfPath + "\"";
             var process = Process.Start(new ProcessStartInfo {
                 FileName = _viewer, Arguments = arguments, UseShellExecute = false,
                 CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             });
             if (process == null) throw new InvalidOperationException("Nao foi possivel iniciar a impressao");
-            if (!process.WaitForExit(120000)) { try { process.Kill(); } catch { } throw new System.TimeoutException("A impressao demorou mais de 2 minutos"); }
-            if (process.ExitCode != 0) throw new InvalidOperationException("O visualizador retornou codigo " + process.ExitCode);
-            Thread.Sleep(2000);
-            AssertPrinterReady();
+            var deadline = DateTime.UtcNow.AddSeconds(120);
+            DateTime? exitedAt = null;
+            var observedJobs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (DateTime.UtcNow < deadline)
+            {
+                AssertPrinterReady();
+                process.Refresh();
+                if (process.HasExited && !exitedAt.HasValue)
+                {
+                    exitedAt = DateTime.UtcNow;
+                    if (process.ExitCode != 0) throw new InvalidOperationException("O visualizador retornou codigo " + process.ExitCode);
+                }
+
+                var current = GetPrinterSnapshot();
+                foreach (var job in current.Jobs)
+                {
+                    if (!initial.Jobs.ContainsKey(job.Key)) observedJobs.Add(job.Key);
+                    if (observedJobs.Contains(job.Key) && HasPrintError(job.Value))
+                        throw new ManualReviewException("A fila do Windows informou falha no trabalho: " + job.Value);
+                }
+                var trackedStillQueued = observedJobs.Any(name => current.Jobs.ContainsKey(name));
+                if (observedJobs.Count > 0 && !trackedStillQueued)
+                {
+                    if (!process.HasExited) { try { process.CloseMainWindow(); } catch { } }
+                    AssertPrinterReady();
+                    return;
+                }
+                if (exitedAt.HasValue && observedJobs.Count == 0 && (DateTime.UtcNow - exitedAt.Value).TotalSeconds >= 15)
+                    throw new ManualReviewException("O programa terminou, mas o Windows nao registrou o trabalho na fila da impressora");
+                Thread.Sleep(250);
+            }
+            try { if (!process.HasExited) process.Kill(); } catch { }
+            throw new ManualReviewException("O trabalho permaneceu na fila ou nao teve conclusao confirmada em 120 segundos");
+        }
+
+        private PrinterSnapshot GetPrinterSnapshot()
+        {
+            var snapshot = new PrinterSnapshot();
+            using (var searcher = new ManagementObjectSearcher("SELECT Name, Status, JobStatus FROM Win32_PrintJob"))
+            using (var results = searcher.Get())
+            {
+                foreach (var job in results.Cast<ManagementObject>())
+                {
+                    var name = Convert.ToString(job["Name"] ?? "");
+                    if (!name.StartsWith(_printer + ",", StringComparison.OrdinalIgnoreCase)) continue;
+                    snapshot.Jobs[name] = Clean(Convert.ToString(job["Status"] ?? "") + " " + Convert.ToString(job["JobStatus"] ?? ""));
+                }
+            }
+            return snapshot;
+        }
+
+        private static bool HasPrintError(string state)
+        {
+            var value = (state ?? "").ToUpperInvariant();
+            return new[] { "ERROR", "ERRO", "OFFLINE", "PAPER OUT", "SEM PAPEL", "PAUSED", "PAUSADO", "BLOCKED", "INTERVENTION" }
+                .Any(value.Contains);
         }
 
         private void AssertPrinterReady()
@@ -307,6 +363,16 @@ namespace LisOnTech.PrintAgentV9
         }
 
         private static string Clean(string value) { return string.Join(" ", (value ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)).Trim(); }
+    }
+
+    internal sealed class PrinterSnapshot
+    {
+        internal readonly Dictionary<string, string> Jobs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal sealed class ManualReviewException : Exception
+    {
+        internal ManualReviewException(string message) : base(message) { }
     }
 
     internal sealed class TrayContext : ApplicationContext
