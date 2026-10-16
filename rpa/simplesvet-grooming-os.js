@@ -23,6 +23,8 @@ const required = (name) => {
 const clean = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 const normalized = (value) => clean(value).toLocaleUpperCase('pt-BR')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const safeFilePart = (value, fallback) => normalized(value)
+  .replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || fallback;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 if (env('SIMPLESVET_GROOMING_ENABLED', '0') !== '1') {
@@ -51,6 +53,15 @@ const runDay = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(new Date());
 const stateFile = path.join(stateDir, `${runDay}.json`);
+const scheduledFileParts = (value) => {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return { day: runDay, time: 'SEM-HORARIO' };
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}-${parts.minute}` };
+};
 
 const groomingQueueKey = (name, area) => createHash('sha256')
   .update(`${normalized(area)}|${normalized(name)}`).digest('hex');
@@ -295,8 +306,10 @@ async function closeAppointment(page) {
     .waitFor({ state: 'visible', timeout: 30000 });
 }
 
-async function processAppointment(page, professional, card, key, state) {
-  state.appointments[key] = { status: 'processing', professional, started_at: new Date().toISOString() };
+async function processAppointment(page, professional, card, key, state, scheduledAt = '') {
+  state.appointments[key] = {
+    status: 'processing', professional, scheduled_at: scheduledAt, started_at: new Date().toISOString(),
+  };
   await saveState(state);
   try {
     const openSelector = env('SIMPLESVET_GROOMING_OPEN_SELECTOR');
@@ -312,6 +325,14 @@ async function processAppointment(page, professional, card, key, state) {
       if (assigned) professional = assigned;
     }
 
+    const petLink = page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first();
+    const petName = clean(await petLink.textContent()).replace(/^animal\s*:?\s*/i, '') || 'PET-NAO-INFORMADO';
+    const safePet = safeFilePart(petName, 'PET-NAO-INFORMADO');
+    const safeProfessional = safeFilePart(professional, 'TOSADORA-NAO-INFORMADA');
+    const schedule = scheduledFileParts(scheduledAt);
+    state.appointments[key] = { ...state.appointments[key], professional, pet_name: petName };
+    await saveState(state);
+
     const prices = await page.locator(servicePriceSelector).allTextContents();
     if (!prices.length) throw new Error('Nenhum valor de servico encontrado na ficha');
     const values = prices.map(parseMoney);
@@ -320,8 +341,8 @@ async function processAppointment(page, professional, card, key, state) {
     if (values.some((value) => Math.abs(value - 0.01) > 0.0001)) {
       const commandBytes = await capturePrimaryCommandPdf(page);
       const commandSuffix = randomUUID().slice(0, 8);
-      const commandProfessional = normalized(professional).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'SEM-NOME';
-      const commandDestination = path.join(outputDir, `${runDay}_COMANDA_${commandProfessional}_${commandSuffix}.pdf`);
+      const commandDestination = path.join(outputDir,
+        `${safePet}_COMANDA_${safeProfessional}_${schedule.day}_${schedule.time}_${commandSuffix}.pdf`);
       await fsp.writeFile(commandDestination, commandBytes);
       state.appointments[key] = {
         ...state.appointments[key], command_pdf: commandDestination,
@@ -345,7 +366,7 @@ async function processAppointment(page, professional, card, key, state) {
     }
 
     const clientPopupPromise = page.waitForEvent('popup', { timeout: 30000 }).catch(() => null);
-    await page.locator(required('SIMPLESVET_GROOMING_PET_LINK_SELECTOR')).first().click();
+    await petLink.click();
     const clientPage = await clientPopupPromise;
     if (!clientPage) throw new Error('A ficha do animal nao abriu em uma nova janela');
     await clientPage.waitForLoadState('domcontentloaded', { timeout: 60000 });
@@ -399,8 +420,8 @@ async function processAppointment(page, professional, card, key, state) {
     }
 
     const suffix = randomUUID().slice(0, 8);
-    const safeProfessional = normalized(professional).replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'SEM-NOME';
-    const destination = path.join(outputDir, `${runDay}_${safeProfessional}_${suffix}.pdf`);
+    const destination = path.join(outputDir,
+      `${safePet}_OS_${safeProfessional}_${schedule.day}_${schedule.time}_${suffix}.pdf`);
     const source = path.join(outputDir, `.${suffix}.source.pdf`);
     await fsp.writeFile(source, pdfBytes);
     try {
@@ -564,7 +585,7 @@ try {
       const next = await findNext(page, state, queuePolicy);
       if (!next) break;
       console.log(`OS_BANHO_TOSA proximo profissional="${next.professional}" horario="${next.scheduledAt || 'nao informado'}"`);
-      await processAppointment(page, next.professional, next.card, next.key, state);
+      await processAppointment(page, next.professional, next.card, next.key, state, next.scheduledAt);
       processed++;
       await api({ action: 'grooming_heartbeat', lease_token: leaseToken });
       if (maxItems && processed >= maxItems) break;
