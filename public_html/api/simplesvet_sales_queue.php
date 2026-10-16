@@ -21,6 +21,7 @@ svSalesEnsureTables($pdo);
 $body = apiJsonBody();
 $action = strtolower(trim((string)($body['action'] ?? '')));
 $maxAttempts = max(1, min(20, (int)cfg($cfg, 'SIMPLESVET_SALES_MAX_ATTEMPTS', '5')));
+$receiptMaxAttempts = max(3, $maxAttempts);
 
 try {
     $pdo->exec("DELETE FROM simplesvet_grooming_print_jobs WHERE expires_at < NOW()");
@@ -332,7 +333,7 @@ try {
                     (status IN ('pending','retry') AND (next_attempt_at IS NULL OR next_attempt_at <= NOW()))
                     OR
                     (status='awaiting_receipt'
-                     AND attempts < {$maxAttempts}
+                     AND attempts < {$receiptMaxAttempts}
                      AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
                      AND lease_token IS NULL)
                     OR
@@ -454,7 +455,7 @@ try {
            SET status=?, last_error=?, next_attempt_at=?, lease_token=NULL, leased_at=NULL
          WHERE id=? AND status IN ('processing','awaiting_receipt') AND lease_token=?
     ");
-    $nextAttempt = ($receiptPending && (int)$attempts < $maxAttempts) || $failureStatus === 'retry'
+    $nextAttempt = ($receiptPending && (int)$attempts < $receiptMaxAttempts) || $failureStatus === 'retry'
         ? date('Y-m-d H:i:s', time() + 15 * 60)
         : null;
     $stmt->execute([
