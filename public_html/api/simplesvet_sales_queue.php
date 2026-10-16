@@ -229,18 +229,29 @@ try {
         if ($action === 'grooming_print_complete') {
             $printer = mb_substr(trim((string)($body['printer'] ?? '')), 0, 180);
             $verification = mb_substr(trim((string)($body['verification'] ?? 'windows_spooler')), 0, 40);
+            $verified = $verification === 'windows_spooler_completed';
             $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
-                                     SET status='printed', printed_at=NOW(), verified_at=NOW(),
-                                         printer_name=?, verification=?, lease_token=NULL, last_error=NULL
+                                     SET status=?, printed_at=IF(?, NOW(), NULL), verified_at=NOW(),
+                                         printer_name=?, verification=?, lease_token=NULL,
+                                         last_error=?
                                    WHERE id=? AND status='printing' AND lease_token=?");
-            $stmt->execute([$printer !== '' ? $printer : null, $verification, $id, $lease]);
+            $stmt->execute([
+                $verified ? 'printed' : 'manual_review',
+                $verified ? 1 : 0,
+                $printer !== '' ? $printer : null,
+                $verification,
+                $verified ? null : 'Agente antigo: o Windows nao confirmou a conclusao do trabalho na fila',
+                $id,
+                $lease,
+            ]);
         } else {
             $message = mb_substr(trim((string)($body['error'] ?? 'Falha na impressao')), 0, 2000);
+            $manualReview = !empty($body['manual_review']);
             $stmt = $pdo->prepare("UPDATE simplesvet_grooming_print_jobs
-                                     SET status=IF(attempts >= 5, 'manual_review', 'retry'),
+                                     SET status=IF(? OR attempts >= 5, 'manual_review', 'retry'),
                                          lease_token=NULL, claimed_by=NULL, claimed_at=NULL, last_error=?
                                    WHERE id=? AND status='printing' AND lease_token=?");
-            $stmt->execute([$message, $id, $lease]);
+            $stmt->execute([$manualReview ? 1 : 0, $message, $id, $lease]);
         }
         if ($stmt->rowCount() !== 1) apiOut(['ok' => false, 'error' => 'Trabalho de impressao nao encontrado'], 409);
         apiOut(['ok' => true]);

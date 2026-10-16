@@ -55,7 +55,7 @@ async function printPdf(pdfPath) {
   if (!output.includes('IMPRESSAO_CONFIRMADA')) {
     throw new Error(`O Windows nao confirmou o envio para a impressora: ${output || 'sem resposta'}`);
   }
-  return { printer: printer || 'Impressora padrao', verification: 'windows_spooler' };
+  return { printer: printer || 'Impressora padrao', verification: 'windows_spooler_completed' };
 }
 
 async function purgeLocalFiles() {
@@ -121,7 +121,12 @@ while (true) {
       });
       console.log(`IMPRESSAO_OK id=${job.id} arquivo="${path.basename(destination)}" repetida=${alreadyPrinted}`);
     } catch (error) {
-      await api({ action: 'grooming_print_fail', id: job.id, lease_token: job.lease_token, error: clean(error?.message || error) }).catch(() => undefined);
+      const message = clean(error?.message || error);
+      await api({
+        action: 'grooming_print_fail', id: job.id, lease_token: job.lease_token,
+        error: message.replace('[REVISAO_MANUAL]', '').trim(),
+        manual_review: message.includes('[REVISAO_MANUAL]'),
+      }).catch(() => undefined);
       console.error(`IMPRESSAO_ERRO id=${job.id} erro="${clean(error?.message || error)}"`);
     }
     await purgeLocalFiles();
