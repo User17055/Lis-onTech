@@ -331,9 +331,12 @@ try {
              WHERE (
                     (status IN ('pending','retry') AND (next_attempt_at IS NULL OR next_attempt_at <= NOW()))
                     OR
-                    ((status='awaiting_receipt' OR (status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>''))
+                    (status='awaiting_receipt'
                      AND attempts < {$maxAttempts}
                      AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+                     AND lease_token IS NULL)
+                    OR
+                    (status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>''
                      AND lease_token IS NULL)
                    )
                {$cutoffSql}
