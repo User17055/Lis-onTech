@@ -426,6 +426,7 @@ async function createAndReceiveSale(page, job) {
       } catch (error) {
         lastError = error;
         await page.screenshot({ path: path.join(root, 'logs', `simplesvet-sales-error-${job.bill_id}-baixa-${attempt}.png`), fullPage: true }).catch(() => undefined);
+        if (error?.manualReview === true) throw error;
         if (attempt < receiptAttempts) console.warn(`VENDA_SV_REPETIR_BAIXA bill_id=${job.bill_id} sale_id=${saleId} tentativa=${attempt} motivo=${clean(error?.message || error)}`);
       }
     }
@@ -479,7 +480,7 @@ async function waitReceiptModal(page, job) {
 }
 
 async function confirmReceipt(page, job, payment, amount) {
-  const receiptText = clean(await page.locator('.modal:visible, .bootbox:visible').last().innerText().catch(() => ''));
+  const receiptText = clean(await page.locator('body').innerText().catch(() => ''));
   const coveredByCredit = /cr[eé]dito (?:foi )?suficiente para quitar|restar[aá] um cr[eé]dito/i.test(receiptText);
   if (coveredByCredit) {
     const error = new Error('Cliente possui credito no SimplesVet; concluir a baixa em revisao manual');
@@ -636,10 +637,11 @@ async function resumeExistingReceipt(page, job) {
     } catch (error) {
       lastError = error;
       await page.screenshot({ path: path.join(root, 'logs', `simplesvet-sales-error-${job.bill_id}-retomada-${attempt}.png`), fullPage: true }).catch(() => undefined);
+      if (error?.manualReview === true) throw error;
       if (attempt < receiptAttempts) console.warn(`VENDA_SV_REPETIR_BAIXA_PENDENTE bill_id=${job.bill_id} sale_id=${saleId} tentativa=${attempt} motivo=${clean(error?.message || error)}`);
     }
   }
-  if (lastError) lastError.manualReview = false;
+  if (lastError && lastError.manualReview !== true) lastError.manualReview = false;
   throw lastError || new Error(`Nao foi possivel retomar a baixa da venda ${saleId}`);
 }
 
