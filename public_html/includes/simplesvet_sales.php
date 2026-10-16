@@ -453,6 +453,12 @@ function svSalesJobsWhere(PDO $pdo, string $status, string $query, string $month
     } elseif ($status === 'cash_robot') {
         $ids = svSalesCashRobotJobIds($pdo);
         $where[] = $ids ? 'id IN (' . implode(',', $ids) . ')' : '1=0';
+    } elseif ($status === 'awaiting_receipt') {
+        // Versoes anteriores gravavam como revisao manual mesmo depois do
+        // checkpoint da venda. Para consulta, ambas representam baixa pendente.
+        $where[] = "(status='awaiting_receipt' OR (status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>''))";
+    } elseif ($status === 'manual_review') {
+        $where[] = "status='manual_review' AND COALESCE(simplesvet_sale_id,'')=''";
     } elseif ($status !== '' && array_key_exists($status, svSalesStatusLabels())) {
         $where[] = 'status = :status';
         $params[':status'] = $status;

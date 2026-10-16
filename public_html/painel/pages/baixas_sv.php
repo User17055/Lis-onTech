@@ -17,6 +17,41 @@ function bsvDate($value): string {
 function bsvMoney($value): string {
     return $value === null || $value === '' ? '-' : 'R$ ' . number_format((float)$value, 2, ',', '.');
 }
+function bsvFriendlyError(string $error, bool $hasSale): string {
+    if ($error === '') return '';
+    if (stripos($error, 'Cliente retornou 0 resultados') !== false) {
+        return 'Cliente não encontrado no SimplesVet pelo CPF ou nome.';
+    }
+    if (preg_match('/Cliente retornou ([2-9]|\d{2,}) resultados/i', $error)) {
+        return 'Mais de um cliente corresponde à busca; selecione manualmente.';
+    }
+    if (stripos($error, 'CPF ausente ou invalido') !== false) return 'CPF ausente ou inválido na Vindi.';
+    if (stripos($error, 'Produto Vindi sem conciliacao') !== false) return 'Produto da Vindi ainda não vinculado ao SimplesVet.';
+    if (stripos($error, 'nao encontrada no SimplesVet') !== false) return 'A venda não foi encontrada pelo código salvo.';
+    if (stripos($error, 'Localizar venda nao encontrado') !== false
+        || stripos($error, 'Pesquisa de venda nao abriu') !== false) {
+        return 'Não foi possível abrir a pesquisa de vendas no SimplesVet.';
+    }
+    if (stripos($error, 'sem opcao de registrar recebimento') !== false) {
+        return 'A venda foi aberta, mas não oferece uma nova baixa; confira se ela já está paga.';
+    }
+    if (stripos($error, 'Recebimento nao abriu') !== false) return 'A venda foi criada, mas a tela de recebimento não abriu.';
+    if (stripos($error, 'Falha ao selecionar a forma de recebimento') !== false
+        || stripos($error, 'selectOption') !== false) {
+        return ($hasSale ? 'Venda criada; ' : '') . 'não foi possível selecionar caixa ou forma de recebimento.';
+    }
+    if (stripos($error, 'sem confirmacao do SimplesVet') !== false
+        || stripos($error, 'Recebimento confirmado') !== false) {
+        return 'O recebimento foi enviado, mas o SimplesVet não confirmou a conclusão.';
+    }
+    if (stripos($error, 'locator.click') !== false || stripos($error, 'Botao ') !== false) {
+        return ($hasSale ? 'Venda criada; ' : '') . 'um botão do SimplesVet não ficou disponível a tempo.';
+    }
+    if (stripos($error, 'Timeout') !== false) {
+        return ($hasSale ? 'Venda criada; ' : '') . 'o SimplesVet demorou para responder.';
+    }
+    return $error;
+}
 function bsvMethodIcon(string $method): string {
     $method = svSalesNormalize($method);
     $icons = [
@@ -75,25 +110,31 @@ if ($tableExists && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bsv_a
                     : 'Nenhum pagamento em dinheiro aguardando na fila.';
             } elseif ($action === 'retry_job') {
                 $id = (int)($_POST['job_id'] ?? 0);
-                $find = $pdo->prepare('SELECT source_payload FROM simplesvet_sale_jobs WHERE id=? LIMIT 1');
+                $find = $pdo->prepare('SELECT source_payload, simplesvet_sale_id FROM simplesvet_sale_jobs WHERE id=? LIMIT 1');
                 $find->execute([$id]);
-                $payload = $find->fetchColumn();
-                if ($payload === false) throw new RuntimeException('Tarefa não encontrada.');
-                if (svSalesManualPaymentMethod(svSalesJobBill($payload)) !== null) {
+                $job = $find->fetch(PDO::FETCH_ASSOC);
+                if (!$job) throw new RuntimeException('Tarefa não encontrada.');
+                if (svSalesManualPaymentMethod(svSalesJobBill($job['source_payload'])) !== null) {
                     throw new RuntimeException('Pagamento em dinheiro: a venda já foi lançada no balcão, então o robô não cria outra.');
                 }
-                // Revisao manual so volta para a fila depois de confirmar que a venda nao existe no SimplesVet.
-                $allowed = !empty($_POST['confirm_no_sale']) ? "('retry','manual_review')" : "('retry')";
+                $hasSale = trim((string)$job['simplesvet_sale_id']) !== '';
+                // Com codigo de venda, volta apenas para a etapa de recebimento.
+                // Sem codigo, revisao manual exige confirmar que a venda nao existe.
+                $allowed = !empty($_POST['confirm_no_sale']) ? "('retry','manual_review')" : "('retry','awaiting_receipt','manual_review')";
+                $nextStatus = $hasSale ? 'awaiting_receipt' : 'pending';
+                $saleGuard = $hasSale ? "COALESCE(simplesvet_sale_id,'')<>''" : "simplesvet_sale_id IS NULL";
                 $retry = $pdo->prepare("
                     UPDATE simplesvet_sale_jobs
-                       SET status='pending', attempts=0, next_attempt_at=?, last_error=NULL
-                     WHERE id=? AND status IN {$allowed} AND simplesvet_sale_id IS NULL
+                       SET status=?, attempts=0, next_attempt_at=?, last_error=NULL, lease_token=NULL, leased_at=NULL
+                     WHERE id=? AND status IN {$allowed} AND {$saleGuard}
                 ");
-                $retry->execute([date('Y-m-d H:i:s'), $id]);
+                $retry->execute([$nextStatus, date('Y-m-d H:i:s'), $id]);
                 if ($retry->rowCount() === 0) {
                     throw new RuntimeException("A tarefa #{$id} não pode voltar para a fila: ela já tem venda no SimplesVet ou mudou de status.");
                 }
-                $flash = "Tarefa #{$id} voltou para a fila. O robô tenta de novo na próxima rodada.";
+                $flash = $hasSale
+                    ? "Tarefa #{$id} voltou para a fila. O robô localizará a venda e tentará somente a baixa."
+                    : "Tarefa #{$id} voltou para a fila. O robô tenta de novo na próxima rodada.";
             } else {
                 throw new RuntimeException('Ação inválida.');
             }
@@ -106,7 +147,16 @@ if ($tableExists && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bsv_a
 
 if ($tableExists) {
     try {
-        foreach ($pdo->query('SELECT status, COUNT(*) total, COALESCE(SUM(amount),0) amount FROM simplesvet_sale_jobs GROUP BY status')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        foreach ($pdo->query("SELECT CASE
+                                      WHEN status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>'' THEN 'awaiting_receipt'
+                                      ELSE status
+                                    END status,
+                                    COUNT(*) total, COALESCE(SUM(amount),0) amount
+                               FROM simplesvet_sale_jobs
+                              GROUP BY CASE
+                                         WHEN status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>'' THEN 'awaiting_receipt'
+                                         ELSE status
+                                       END")->fetchAll(PDO::FETCH_ASSOC) as $row) {
             if (!array_key_exists($row['status'], $stats)) continue;
             $stats[$row['status']] = (int)$row['total'];
             $amounts[$row['status']] = (float)$row['amount'];
@@ -127,7 +177,7 @@ if ($tableExists) {
         $offset = ($page - 1) * $perPage;
         $stmt = $pdo->prepare("
             SELECT id, bill_id, customer_id, customer_name, amount, paid_at, status, attempts,
-                   next_attempt_at, simplesvet_sale_id, last_error, completed_at, created_at,
+                   next_attempt_at, lease_token, simplesvet_sale_id, last_error, completed_at, created_at,
                    updated_at, source_payload
               FROM simplesvet_sale_jobs
              WHERE {$whereSql}
@@ -247,8 +297,10 @@ $defaultDetail = [
           $items = svSalesBillItemsSummary($bill);
           $isCash = svSalesManualPaymentMethod($bill) !== null;
           $hasSale = (string)$row['simplesvet_sale_id'] !== '';
+          $displayStatus = $row['status'] === 'manual_review' && $hasSale ? 'awaiting_receipt' : $row['status'];
           $cashWithSale = $isCash && ($hasSale || in_array($row['status'], ['completed', 'awaiting_receipt', 'manual_review', 'processing'], true));
-          $canRetry = !$isCash && !$hasSale && in_array($row['status'], ['retry', 'manual_review'], true);
+          $canRetry = !$isCash && empty($row['lease_token']) && (($hasSale && in_array($row['status'], ['awaiting_receipt', 'manual_review'], true))
+              || (!$hasSale && in_array($row['status'], ['retry', 'manual_review'], true)));
           $detailId = 'bsv-detail-' . (int)$row['id'];
           $itemNames = implode(', ', array_unique(array_column($items, 'name')));
       ?>
@@ -257,10 +309,10 @@ $defaultDetail = [
           <td><a class="bsv-link" href="<?=bsvh($vindiAdmin . '/bills/' . (int)$row['bill_id'])?>" target="_blank" rel="noopener" title="Abrir fatura na Vindi">#<?=bsvh($row['bill_id'])?><i class="fa-solid fa-arrow-up-right-from-square"></i></a></td>
           <td class="bsv-nowrap"><?=bsvh(bsvMoney($row['amount']))?></td>
           <td><?=bsvh(bsvDate($row['paid_at']))?><?php if ($method !== ''): ?><div><span class="bsv-method <?=$isCash ? 'cash' : ''?>"><i class="fa-solid <?=bsvh(bsvMethodIcon($method))?>"></i> <?=bsvh($method)?></span></div><?php endif; ?></td>
-          <td><span class="bsv-badge <?=bsvh($row['status'])?>"><?=bsvh($labels[$row['status']] ?? $row['status'])?></span><div class="bsv-sub"><?=bsvh($row['attempts'])?> tentativa(s)<?=$row['status'] === 'retry' && $row['next_attempt_at'] ? ' · próxima ' . bsvh(bsvDate($row['next_attempt_at'])) : ''?></div></td>
+          <td><span class="bsv-badge <?=bsvh($displayStatus)?>"><?=bsvh($labels[$displayStatus] ?? $displayStatus)?></span><div class="bsv-sub"><?=bsvh($row['attempts'])?> tentativa(s)<?=in_array($displayStatus, ['retry', 'awaiting_receipt'], true) && $row['next_attempt_at'] ? ' · próxima ' . bsvh(bsvDate($row['next_attempt_at'])) : ''?></div></td>
           <td><?=bsvh($row['simplesvet_sale_id'] ?: '-')?><?php if ($row['completed_at']): ?><div class="bsv-sub"><?=bsvh(bsvDate($row['completed_at']))?></div><?php endif; ?></td>
           <td class="bsv-error">
-            <div class="bsv-error-text" title="<?=bsvh($row['last_error'] ?? '')?>"><?=bsvh($row['last_error'] ?: ($defaultDetail[$row['status']] ?? '-'))?></div>
+            <div class="bsv-error-text" title="<?=bsvh($row['last_error'] ?? '')?>"><?=bsvh($row['last_error'] ? bsvFriendlyError((string)$row['last_error'], $hasSale) : ($defaultDetail[$row['status']] ?? '-'))?></div>
             <?php if ($row['status'] === 'waiting_mapping'): ?><div><a href="?pagina=conciliacao_planos">Conciliar plano</a></div><?php endif; ?>
             <?php if ($cashWithSale): ?><div><span class="bsv-warn-chip">Dinheiro: confira venda duplicada</span></div><?php endif; ?>
           </td>
@@ -269,11 +321,11 @@ $defaultDetail = [
             <?php if ($canRetry):
                 $confirmText = 'Antes de tentar de novo, confira no SimplesVet (referência VINDI #' . $row['bill_id'] . ') se a venda não foi criada. Confirma que a venda NÃO existe?';
             ?>
-              <form method="post"<?php if ($row['status'] === 'manual_review'): ?> onsubmit="return confirm(<?=bsvh(json_encode($confirmText, JSON_UNESCAPED_UNICODE))?>)"<?php endif; ?>>
+              <form method="post"<?php if ($row['status'] === 'manual_review' && !$hasSale): ?> onsubmit="return confirm(<?=bsvh(json_encode($confirmText, JSON_UNESCAPED_UNICODE))?>)"<?php endif; ?>>
                 <input type="hidden" name="csrf" value="<?=bsvh(authCsrfToken())?>">
                 <input type="hidden" name="job_id" value="<?=bsvh($row['id'])?>">
-                <?php if ($row['status'] === 'manual_review'): ?><input type="hidden" name="confirm_no_sale" value="1"><?php endif; ?>
-                <button class="bsv-retry" name="bsv_action" value="retry_job" title="Colocar de volta na fila do robô"><i class="fa-solid fa-rotate-right"></i> Tentar agora</button>
+                <?php if ($row['status'] === 'manual_review' && !$hasSale): ?><input type="hidden" name="confirm_no_sale" value="1"><?php endif; ?>
+                <button class="bsv-retry" name="bsv_action" value="retry_job" title="<?=$hasSale ? 'Localizar a venda e tentar somente a baixa' : 'Colocar de volta na fila do robô'?>"><i class="fa-solid fa-rotate-right"></i> <?=$hasSale ? 'Tentar baixa' : 'Tentar agora'?></button>
               </form>
             <?php endif; ?>
           </td>

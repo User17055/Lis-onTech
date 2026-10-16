@@ -313,14 +313,29 @@ try {
                    lease_token=NULL, leased_at=NULL, next_attempt_at=NULL
              WHERE status='processing' AND leased_at < DATE_SUB(NOW(), INTERVAL 20 MINUTE)
         ");
+        // Se a queda ocorreu depois do checkpoint, a venda ja existe. Libera
+        // somente a retomada da baixa; a etapa de criacao nunca sera repetida.
+        $pdo->exec("
+            UPDATE simplesvet_sale_jobs
+               SET last_error='Execucao interrompida depois da criacao; a baixa sera retomada pela venda existente',
+                   lease_token=NULL, leased_at=NULL, next_attempt_at=NOW()
+             WHERE status='awaiting_receipt' AND lease_token IS NOT NULL
+               AND leased_at < DATE_SUB(NOW(), INTERVAL 20 MINUTE)
+        ");
         $cutoffSql = ($coordinator['mode'] ?? 'normal') === 'draining_sales'
             ? " AND (paid_at IS NULL OR paid_at <= " . $pdo->quote((string)$coordinator['sales_cutoff_at']) . ")"
             : '';
         $stmt = $pdo->prepare("
-            SELECT id, source_payload
+            SELECT id, source_payload, status, simplesvet_sale_id
               FROM simplesvet_sale_jobs
-             WHERE status IN ('pending','retry')
-               AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+             WHERE (
+                    (status IN ('pending','retry') AND (next_attempt_at IS NULL OR next_attempt_at <= NOW()))
+                    OR
+                    ((status='awaiting_receipt' OR (status='manual_review' AND COALESCE(simplesvet_sale_id,'')<>''))
+                     AND attempts < {$maxAttempts}
+                     AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
+                     AND lease_token IS NULL)
+                   )
                {$cutoffSql}
              ORDER BY paid_at ASC, id ASC
              LIMIT {$limit}
@@ -337,7 +352,8 @@ try {
             // Ultima verificacao antes do robo: pagamento em dinheiro nunca vira venda automatica.
             $decoded = json_decode((string)($row['source_payload'] ?? ''), true);
             $bill = is_array($decoded) ? ($decoded['event']['data']['bill'] ?? []) : [];
-            if (is_array($bill) && svSalesManualPaymentMethod($bill) !== null) {
+            if (in_array($row['status'], ['pending', 'retry'], true)
+                && is_array($bill) && svSalesManualPaymentMethod($bill) !== null) {
                 $markManual->execute([(int)$row['id']]);
                 continue;
             }
@@ -347,7 +363,8 @@ try {
             $marks = implode(',', array_fill(0, count($ids), '?'));
             $update = $pdo->prepare("
                 UPDATE simplesvet_sale_jobs
-                   SET status='processing', attempts=attempts+1,
+                   SET status=CASE WHEN COALESCE(simplesvet_sale_id,'')<>'' THEN 'awaiting_receipt' ELSE 'processing' END,
+                       attempts=attempts+1,
                        lease_token=?, leased_at=NOW(), last_error=NULL
                  WHERE id IN ({$marks})
             ");
@@ -360,7 +377,7 @@ try {
             $marks = implode(',', array_fill(0, count($ids), '?'));
             $read = $pdo->prepare("
                 SELECT id, bill_id, customer_id, customer_name, amount, paid_at,
-                       attempts, lease_token, source_payload
+                       attempts, lease_token, simplesvet_sale_id, status, source_payload
                   FROM simplesvet_sale_jobs
                  WHERE id IN ({$marks}) AND lease_token=?
                  ORDER BY paid_at ASC, id ASC
@@ -426,20 +443,25 @@ try {
     }
 
     $error = mb_substr(trim((string)($body['error'] ?? 'Falha nao informada')), 0, 8000);
+    $receiptPending = $activeJob['status'] === 'awaiting_receipt';
     $manualReview = !empty($body['manual_review']) || (int)$attempts >= $maxAttempts;
+    $failureStatus = $receiptPending ? 'awaiting_receipt' : ($manualReview ? 'manual_review' : 'retry');
     $stmt = $pdo->prepare("
         UPDATE simplesvet_sale_jobs
            SET status=?, last_error=?, next_attempt_at=?, lease_token=NULL, leased_at=NULL
          WHERE id=? AND status IN ('processing','awaiting_receipt') AND lease_token=?
     ");
+    $nextAttempt = ($receiptPending && (int)$attempts < $maxAttempts) || $failureStatus === 'retry'
+        ? date('Y-m-d H:i:s', time() + 15 * 60)
+        : null;
     $stmt->execute([
-        $manualReview ? 'manual_review' : 'retry',
+        $failureStatus,
         $error,
-        $manualReview ? null : date('Y-m-d H:i:s', time() + 15 * 60),
+        $nextAttempt,
         $id,
         $leaseToken,
     ]);
-    apiOut(['ok' => true, 'status' => $manualReview ? 'manual_review' : 'retry']);
+    apiOut(['ok' => true, 'status' => $failureStatus]);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
     apiOut(['ok' => false, 'error' => 'Falha ao processar fila de vendas do SimplesVet'], 500);

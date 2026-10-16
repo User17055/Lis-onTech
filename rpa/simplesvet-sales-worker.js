@@ -25,6 +25,25 @@ const moneyNumber = (value) => {
 };
 const normalizedName = (value) => clean(value).toLocaleUpperCase('pt-BR')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function stageError(stage, error) {
+  const message = clean(error?.message || error).replace(/\s*Call log:[\s\S]*$/i, '');
+  const wrapped = new Error(`${stage}: ${message || 'falha sem detalhe'}`);
+  if (error?.manualReview === true) wrapped.manualReview = true;
+  return wrapped;
+}
+
+async function clickReady(locator, label, timeout = 20000) {
+  try {
+    await locator.waitFor({ state: 'visible', timeout });
+    // O clique de teste espera overlays, animacoes e o estado enabled sem disparar a acao.
+    await locator.click({ trial: true, timeout });
+    await locator.click({ noWaitAfter: true, timeout: 10000 });
+  } catch (error) {
+    throw stageError(`${label} indisponivel`, error);
+  }
+}
 
 if (env('SIMPLESVET_SALES_ENABLED', '0') !== '1') {
   console.log('VENDAS_SV desativadas (SIMPLESVET_SALES_ENABLED=0)');
@@ -57,14 +76,30 @@ async function queueRequest(body) {
 
 async function selectConfigured(locator, value) {
   if (!value) return;
+  await locator.waitFor({ state: 'visible', timeout: 15000 });
   const tag = await locator.evaluate((element) => element.tagName.toLowerCase());
   if (tag === 'select') {
-    try {
-      await locator.selectOption({ value });
-    } catch {
-      await locator.selectOption({ label: value });
+    const expected = normalizedName(value);
+    let options = [];
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      options = await locator.locator('option').evaluateAll((elements) => elements.map((option) => ({
+        value: option.value,
+        label: String(option.textContent || '').trim(),
+        disabled: option.disabled,
+      })));
+      const match = options.find((option) => !option.disabled && (
+        option.value === value || normalizedName(option.label) === expected
+      ));
+      if (match) {
+        await locator.selectOption({ value: match.value }, { timeout: 5000 });
+        return;
+      }
+      await sleep(250);
     }
-    return;
+    const available = options.filter((option) => !option.disabled && option.value)
+      .map((option) => option.label).filter(Boolean).slice(0, 8).join(', ');
+    throw new Error(`Opcao "${value}" nao encontrada${available ? `; disponiveis: ${available}` : ''}`);
   }
   await locator.fill(value);
   await locator.press('Enter').catch(() => undefined);
@@ -210,31 +245,35 @@ async function locateCustomer(page, cpf, customerName) {
     if (await close.count()) await close.evaluate((element) => element.click());
     await page.waitForTimeout(500);
   };
-  const visibleResults = () => page.locator(`${rowsSelector}:visible`);
   const visibleLinks = () => page.locator(`${customerLinkSelector}:visible`);
-  const waitForResult = async () => {
-    try {
-      await Promise.any([
-        visibleResults().first().waitFor({ state: 'visible', timeout: 12000 }),
-        visibleLinks().first().waitFor({ state: 'visible', timeout: 12000 }),
-      ]);
-    } catch {
-      return page.locator(`${rowsSelector}:not(*)`);
+  const visibleResults = () => page.locator(`${rowsSelector}:visible`);
+  const currentResults = async () => {
+    // O link conhecido do SimplesVet representa um cliente de verdade. Seletores
+    // configurados podem abranger cabecalho, animal e outras linhas auxiliares.
+    if (await visibleLinks().count()) return visibleLinks();
+    return visibleResults();
+  };
+  const waitForResult = async (timeout) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const results = await currentResults();
+      if (await results.count()) return results;
+      await sleep(250);
     }
-    return (await visibleResults().count()) > 0 ? visibleResults() : visibleLinks();
+    return currentResults();
   };
   const find = async (term, type) => {
     await input.fill(term);
     const drawer = page.locator('#pesquisa');
     if (!(await drawer.isVisible().catch(() => false))) {
       await page.locator('.blockUI.blockOverlay').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => undefined);
-      await search.click();
+      await clickReady(search, 'Pesquisa de cliente');
     }
     await drawer.waitFor({ state: 'visible', timeout: 15000 });
 
     // O SimplesVet normalmente abre o painel já com o resultado do termo
     // informado no campo principal. Esse é o mesmo fluxo usado manualmente.
-    let results = await waitForResult();
+    let results = await waitForResult(2500);
     if (await results.count()) return results;
 
     // Alternativa para contas em que o botão abre primeiro o filtro avançado.
@@ -244,8 +283,9 @@ async function locateCustomer(page, cpf, customerName) {
     const drawerInput = page.locator(drawerSelector).last();
     await drawerInput.waitFor({ state: 'visible', timeout: 5000 });
     await drawerInput.fill(term);
-    await drawerInput.press('Enter');
-    return waitForResult();
+    const submit = drawer.locator('form#acoes-form button[type="submit"], form.acoes-form-pesquisa button[type="submit"]').first();
+    await clickReady(submit, 'Botao Pesquisar cliente');
+    return waitForResult(15000);
   };
 
   let rows = await find(cpf, 'cpf');
@@ -258,8 +298,9 @@ async function locateCustomer(page, cpf, customerName) {
   if (count !== 1) throw new Error(`Cliente retornou ${count} resultados no SimplesVet; revisao manual necessaria`);
   const result = rows.first();
   const link = result.locator('a.item_pesquisa:visible, a:visible').first();
-  if (await link.count()) await link.click();
-  else await result.click();
+  await clickReady(await link.count() ? link : result, 'Resultado do cliente');
+  await page.locator('#pesquisa').waitFor({ state: 'hidden', timeout: 15000 })
+    .catch((error) => { throw stageError('Cliente nao foi aplicado a venda', error); });
 }
 
 async function addItem(page, item) {
@@ -284,6 +325,174 @@ async function addItem(page, item) {
   }
   const addSelector = env('SIMPLESVET_SALE_ADD_ITEM_SELECTOR');
   if (addSelector) await page.locator(addSelector).last().click();
+}
+
+async function firstVisible(locators, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    for (const locator of locators) {
+      if (await locator.count().catch(() => 0) && await locator.first().isVisible().catch(() => false)) {
+        return locator.first();
+      }
+    }
+    await sleep(250);
+  }
+  return null;
+}
+
+async function locateExistingSale(page, job) {
+  const saleId = clean(job.simplesvet_sale_id);
+  if (!saleId) throw new Error('Codigo da venda SimplesVet ausente para retomar a baixa');
+  console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=localizar_venda sale_id=${saleId}`);
+  await page.goto(required('SIMPLESVET_SALES_URL'), { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+  const configuredButton = env('SIMPLESVET_SALE_LOOKUP_BUTTON_SELECTOR');
+  const lookupButton = await firstVisible(configuredButton
+    ? [page.locator(configuredButton)]
+    : [
+      page.getByRole('button', { name: /localizar venda/i }),
+      page.getByRole('link', { name: /localizar venda/i }),
+      page.getByText(/localizar venda/i, { exact: true }),
+    ]);
+  if (!lookupButton) throw new Error('Botao Localizar venda nao encontrado no PDV');
+  await clickReady(lookupButton, 'Botao Localizar venda');
+
+  const drawerSelector = env('SIMPLESVET_SALE_LOOKUP_DRAWER_SELECTOR', '#pesquisa');
+  const drawer = page.locator(drawerSelector).last();
+  await drawer.waitFor({ state: 'visible', timeout: 15000 })
+    .catch((error) => { throw stageError('Pesquisa de venda nao abriu', error); });
+
+  const configuredCode = env('SIMPLESVET_SALE_LOOKUP_CODE_SELECTOR');
+  const codeField = await firstVisible(configuredCode
+    ? [page.locator(configuredCode)]
+    : [
+      drawer.getByLabel(/c[oó]digo.*venda|venda.*c[oó]digo/i),
+      drawer.locator('input#codigo, input[name="codigo"], input[name="cod_venda"], input[name="venda"]'),
+    ], 10000);
+  if (!codeField) throw new Error('Campo Codigo da venda nao encontrado na pesquisa do PDV');
+  await codeField.fill(saleId);
+
+  const configuredSubmit = env('SIMPLESVET_SALE_LOOKUP_SUBMIT_SELECTOR');
+  const submit = await firstVisible(configuredSubmit
+    ? [page.locator(configuredSubmit)]
+    : [
+      drawer.getByRole('button', { name: /pesquisar/i }),
+      drawer.locator('form button[type="submit"]'),
+    ], 5000);
+  if (!submit) throw new Error('Botao Pesquisar venda nao encontrado');
+  await clickReady(submit, 'Botao Pesquisar venda');
+
+  const configuredResults = env('SIMPLESVET_SALE_LOOKUP_RESULTS_SELECTOR');
+  const salePattern = new RegExp(`(^|\\D)${saleId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\D|$)`);
+  const resultCandidates = configuredResults
+    ? [page.locator(configuredResults).filter({ hasText: salePattern })]
+    : [
+      drawer.locator('a.item_pesquisa:visible').filter({ hasText: salePattern }),
+      drawer.locator('table tbody tr:visible').filter({ hasText: salePattern }),
+      drawer.locator('[data-codigo-venda]:visible, [data-id-venda]:visible').filter({ hasText: salePattern }),
+      drawer.getByText(saleId, { exact: true }),
+    ];
+  const result = await firstVisible(resultCandidates, 20000);
+  if (!result) throw new Error(`Venda ${saleId} nao encontrada no SimplesVet`);
+  const resultLink = result.locator('a:visible').first();
+  await clickReady(await resultLink.count() ? resultLink : result, `Venda ${saleId}`);
+  await drawer.waitFor({ state: 'hidden', timeout: 15000 })
+    .catch((error) => { throw stageError(`Venda ${saleId} nao abriu no PDV`, error); });
+
+  const paidSelector = env('SIMPLESVET_SALE_PAID_SELECTOR');
+  if (paidSelector && await page.locator(paidSelector).first().isVisible().catch(() => false)) {
+    return { alreadyPaid: true };
+  }
+  const receiveButton = page.locator(required('SIMPLESVET_SALE_SAVE_RECEIVE_SELECTOR')).first();
+  await receiveButton.waitFor({ state: 'visible', timeout: 15000 })
+    .catch((error) => { throw stageError(`Venda ${saleId} aberta, mas sem opcao de registrar recebimento`, error); });
+  return { alreadyPaid: false, receiveButton };
+}
+
+async function finishReceipt(page, job, saleId, items, receiveButton, createsSale) {
+  let resolvedSaleId = clean(saleId);
+  let submissionStarted = false;
+  try {
+    await receiveButton.waitFor({ state: 'visible', timeout: 15000 });
+    await receiveButton.click({ trial: true, timeout: 20000 });
+    submissionStarted = true;
+    await receiveButton.click({ noWaitAfter: true, timeout: 10000 });
+    const payment = page.locator(required('SIMPLESVET_SALE_PAYMENT_SELECTOR')).first();
+    await payment.waitFor({ state: 'visible', timeout: 30000 })
+      .catch((error) => { throw stageError('Recebimento nao abriu', error); });
+
+    if (createsSale) {
+      const idSelector = required('SIMPLESVET_SALE_ID_SELECTOR');
+      const idField = page.locator(idSelector).first();
+      await idField.waitFor({ state: 'attached', timeout: 15000 });
+      await page.waitForFunction((selector) => {
+        const field = document.querySelector(selector);
+        return Boolean(field && String('value' in field ? field.value : field.textContent).trim());
+      }, idSelector, { timeout: 15000 });
+      resolvedSaleId = clean(await idField.inputValue().catch(() => idField.textContent()));
+      if (!resolvedSaleId) throw new Error('SimplesVet criou a venda sem informar o codigo');
+      await queueRequest({
+        action: 'checkpoint', id: job.id, lease_token: job.lease_token,
+        simplesvet_sale_id: resolvedSaleId,
+        result: { stage: 'sale_created', reference: `VINDI #${job.bill_id}` },
+      });
+      console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=venda_criada sale_id=${resolvedSaleId}`);
+    }
+
+    const cashierSelector = env('SIMPLESVET_SALE_CASHIER_SELECTOR');
+    if (cashierSelector) {
+      const cashier = page.locator(cashierSelector).first();
+      await cashier.waitFor({ state: 'visible', timeout: 15000 })
+        .catch((error) => { throw stageError('Campo Caixa nao abriu', error); });
+      const configuredCashier = env('SIMPLESVET_SALE_CASHIER_VALUE');
+      if (configuredCashier) {
+        await selectConfigured(cashier, configuredCashier)
+          .catch((error) => { throw stageError('Falha ao selecionar o caixa', error); });
+      } else {
+        let available = [];
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline && !available.length) {
+          available = await cashier.locator('option:not([disabled])').evaluateAll((options) => options
+            .map((option) => ({ value: option.value, text: option.textContent.trim() }))
+            .filter((option) => option.value && !/selecione/i.test(option.text)));
+          if (!available.length) await sleep(250);
+        }
+        if (!available.length) throw new Error('Nenhum caixa aberto no SimplesVet');
+        await cashier.selectOption({ value: available[0].value }, { timeout: 5000 });
+      }
+    }
+    await selectConfigured(payment, env('SIMPLESVET_SALE_PAYMENT_VALUE', 'Vindi'))
+      .catch((error) => { throw stageError('Falha ao selecionar a forma de recebimento', error); });
+    const amountSelector = env('SIMPLESVET_SALE_RECEIVED_AMOUNT_SELECTOR');
+    if (amountSelector) {
+      const amount = items.reduce((total, item) => total + (item.unitPrice * item.quantity), 0);
+      if (amount > 0) {
+        const amountField = page.locator(amountSelector).first();
+        await amountField.waitFor({ state: 'visible', timeout: 10000 });
+        await amountField.fill(amount.toFixed(2).replace('.', ','));
+      }
+    }
+    const confirm = page.locator(required('SIMPLESVET_SALE_CONFIRM_SELECTOR')).first();
+    await clickReady(confirm, 'Botao de confirmar recebimento');
+    console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=confirmar_baixa`);
+    const success = page.locator(required('SIMPLESVET_SALE_SUCCESS_SELECTOR')).first();
+    await Promise.any([
+      success.waitFor({ state: 'visible', timeout: 30000 }),
+      payment.waitFor({ state: 'hidden', timeout: 30000 }),
+    ]).catch((error) => { throw stageError('Recebimento enviado, mas sem confirmacao do SimplesVet', error); });
+    const confirmation = await success.isVisible().catch(() => false)
+      ? clean(await success.textContent())
+      : 'Painel de recebimento fechado pelo SimplesVet';
+    return { saleId: resolvedSaleId, items, confirmation };
+  } catch (error) {
+    if (resolvedSaleId) {
+      error.resumeSaleId = resolvedSaleId;
+      error.manualReview = false;
+    } else if (submissionStarted) {
+      error.manualReview = true;
+    }
+    throw error;
+  }
 }
 
 async function createAndReceiveSale(page, job) {
@@ -316,56 +525,27 @@ async function createAndReceiveSale(page, job) {
     throw new Error(`Total divergente: Vindi R$ ${expectedTotal.toFixed(2)}; SimplesVet R$ ${Number.isFinite(displayedTotal) ? displayedTotal.toFixed(2) : 'invalido'}`);
   }
 
-  let saleCreated = false;
-  try {
-    console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=criar_venda`);
-    await page.locator(required('SIMPLESVET_SALE_SAVE_RECEIVE_SELECTOR')).first().click();
-    saleCreated = true;
-    const payment = page.locator(required('SIMPLESVET_SALE_PAYMENT_SELECTOR')).first();
-    await payment.waitFor({ state: 'visible', timeout: 20000 });
-    const idSelector = required('SIMPLESVET_SALE_ID_SELECTOR');
-    const idField = page.locator(idSelector).first();
-    await idField.waitFor({ state: 'attached', timeout: 15000 });
-    await page.waitForFunction((selector) => {
-      const field = document.querySelector(selector);
-      return Boolean(field && String('value' in field ? field.value : field.textContent).trim());
-    }, idSelector, { timeout: 15000 });
-    const saleId = clean(await idField.inputValue().catch(() => idField.textContent()));
-    if (!saleId) throw new Error('SimplesVet criou a venda sem informar o codigo');
-    await queueRequest({
-      action: 'checkpoint', id: job.id, lease_token: job.lease_token,
-      simplesvet_sale_id: saleId, result: { stage: 'sale_created', reference: `VINDI #${job.bill_id}` },
-    });
-    console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=venda_criada sale_id=${saleId}`);
-    const cashierSelector = env('SIMPLESVET_SALE_CASHIER_SELECTOR');
-    if (cashierSelector) {
-      const cashier = page.locator(cashierSelector).first();
-      const configuredCashier = env('SIMPLESVET_SALE_CASHIER_VALUE');
-      if (configuredCashier) {
-        await selectConfigured(cashier, configuredCashier);
-      } else {
-        const available = await cashier.locator('option:not([disabled])').evaluateAll((options) => options
-          .map((option) => ({ value: option.value, text: option.textContent.trim() }))
-          .filter((option) => option.value && !/selecione/i.test(option.text)));
-        if (!available.length) throw new Error('Nenhum caixa aberto no SimplesVet');
-        await cashier.selectOption(available[0].value);
-      }
-    }
-    await selectConfigured(payment, env('SIMPLESVET_SALE_PAYMENT_VALUE', 'Vindi'));
-    const amountSelector = env('SIMPLESVET_SALE_RECEIVED_AMOUNT_SELECTOR');
-    if (amountSelector) {
-      const amount = items.reduce((total, item) => total + (item.unitPrice * item.quantity), 0);
-      if (amount > 0) await page.locator(amountSelector).first().fill(amount.toFixed(2).replace('.', ','));
-    }
-    await page.locator(required('SIMPLESVET_SALE_CONFIRM_SELECTOR')).first().click();
-    console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=confirmar_baixa`);
-    const success = page.locator(required('SIMPLESVET_SALE_SUCCESS_SELECTOR')).first();
-    await success.waitFor({ state: 'visible', timeout: 30000 });
-    return { saleId, items, confirmation: clean(await success.textContent()) };
-  } catch (error) {
-    if (saleCreated) error.manualReview = true;
-    throw error;
+  console.log(`VENDA_SV_ETAPA bill_id=${job.bill_id} etapa=criar_venda`);
+  const saveAndReceive = page.locator(required('SIMPLESVET_SALE_SAVE_RECEIVE_SELECTOR')).first();
+  return finishReceipt(page, job, '', items, saveAndReceive, true);
+}
+
+async function resumeSaleReceipt(page, job) {
+  const items = billItems(billFromJob(job), job.product_mappings);
+  const located = await locateExistingSale(page, job);
+  if (located.alreadyPaid) {
+    return {
+      saleId: clean(job.simplesvet_sale_id), items,
+      confirmation: 'Venda ja estava baixada no SimplesVet', resumed: true, alreadyPaid: true,
+    };
   }
+  const result = await finishReceipt(page, job, job.simplesvet_sale_id, items, located.receiveButton, false);
+  result.resumed = true;
+  return result;
+}
+
+async function processSaleJob(page, job) {
+  return clean(job.simplesvet_sale_id) ? resumeSaleReceipt(page, job) : createAndReceiveSale(page, job);
 }
 
 let browser;
@@ -408,10 +588,11 @@ try {
       for (let runAttempt = 1; runAttempt <= sessionAttempts; runAttempt++) {
         try {
           if (!page) await openSalesSession();
-          result = await createAndReceiveSale(page, job);
+          result = await processSaleJob(page, job);
           break;
         } catch (error) {
           lastError = error;
+          if (error?.resumeSaleId) job.simplesvet_sale_id = clean(error.resumeSaleId);
           if (page) {
             const screenshot = path.join(root, 'logs', `simplesvet-sales-error-${job.bill_id}-tentativa-${runAttempt}.png`);
             await page.screenshot({ path: screenshot, fullPage: true }).catch(() => undefined);

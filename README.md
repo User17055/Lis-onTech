@@ -132,13 +132,18 @@ Cada venda recebe obrigatoriamente a observacao `VINDI #<bill_id>`. Antes de
 salvar, o worker compara o total montado no SimplesVet com o total dos itens
 vinculados da Vindi. Logo depois que o SimplesVet cria o codigo da venda, o
 worker grava um checkpoint no Lis-onTech. Se houver queda antes da baixa, a
-tarefa fica em **Venda criada / baixa pendente** e nao volta automaticamente
-para a criacao, evitando uma segunda venda.
+tarefa fica em **Venda criada / baixa pendente**. Na rodada seguinte, o worker
+abre **Localizar venda** no PDV, pesquisa pelo codigo salvo e retoma somente o
+recebimento, evitando uma segunda venda. A tela tambem oferece **Tentar baixa**
+para antecipar essa retomada. Os seletores `SIMPLESVET_SALE_LOOKUP_*` sao
+opcionais e servem para contas cuja interface nao seja reconhecida pelos textos
+e campos padrao.
 
 Teste manualmente com `npm run sales` na pasta `rpa`. O instalador do cron
 executa o worker a cada cinco minutos. Falhas anteriores a confirmacao entram
-em nova tentativa; uma falha depois do clique final vai para revisao manual,
-evitando que uma venda potencialmente concluida seja criada novamente.
+em nova tentativa. Depois que o codigo da venda foi salvo, as novas tentativas
+localizam essa venda e repetem apenas a baixa. Se o codigo ainda for incerto, a
+tarefa vai para revisao manual para impedir duplicidade.
 
 Pagamentos simultaneos sao gravados individualmente na fila. O worker reserva
 e finaliza uma unica venda por vez, em ordem de pagamento, e o `flock` do cron
