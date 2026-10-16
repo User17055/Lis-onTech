@@ -300,6 +300,21 @@ try {
         apiOut(['ok' => true, 'released' => $stmt->rowCount()]);
     }
 
+    if ($action === 'manual_review_receipt') {
+        $billId = (int)($body['bill_id'] ?? 0);
+        if ($billId <= 0) apiOut(['ok' => false, 'error' => 'bill_id invalido'], 400);
+        $message = mb_substr(trim((string)($body['error'] ?? 'Concluir a baixa em revisao manual')), 0, 8000);
+        $stmt = $pdo->prepare("
+            UPDATE simplesvet_sale_jobs
+               SET status='manual_review', last_error=?, next_attempt_at=NULL,
+                   lease_token=NULL, leased_at=NULL
+             WHERE bill_id=? AND COALESCE(simplesvet_sale_id,'')<>''
+               AND status IN ('awaiting_receipt','manual_review')
+        ");
+        $stmt->execute([$message, $billId]);
+        apiOut(['ok' => true, 'updated' => $stmt->rowCount()]);
+    }
+
     if ($action === 'claim') {
         $limit = max(1, min(20, (int)($body['limit'] ?? 5)));
         $leaseToken = svSalesUuid();
