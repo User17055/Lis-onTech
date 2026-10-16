@@ -283,6 +283,23 @@ try {
         apiOut(['ok' => true, 'released' => $stmt->rowCount()]);
     }
 
+    if ($action === 'retry_receipt') {
+        $billId = (int)($body['bill_id'] ?? 0);
+        if ($billId <= 0) apiOut(['ok' => false, 'error' => 'bill_id invalido'], 400);
+        // Recupera imediatamente uma reserva interrompida, mas somente quando
+        // o codigo da venda existente ja foi salvo no checkpoint.
+        $stmt = $pdo->prepare("
+            UPDATE simplesvet_sale_jobs
+               SET status='awaiting_receipt', attempts=0, next_attempt_at=NOW(),
+                   last_error='Baixa liberada para nova tentativa', lease_token=NULL, leased_at=NULL
+             WHERE bill_id=?
+               AND status IN ('awaiting_receipt','manual_review')
+               AND COALESCE(simplesvet_sale_id,'')<>''
+        ");
+        $stmt->execute([$billId]);
+        apiOut(['ok' => true, 'released' => $stmt->rowCount()]);
+    }
+
     if ($action === 'claim') {
         $limit = max(1, min(20, (int)($body['limit'] ?? 5)));
         $leaseToken = svSalesUuid();
