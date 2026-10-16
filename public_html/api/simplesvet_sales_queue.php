@@ -465,14 +465,18 @@ try {
 
     $error = mb_substr(trim((string)($body['error'] ?? 'Falha nao informada')), 0, 8000);
     $receiptPending = $activeJob['status'] === 'awaiting_receipt';
-    $manualReview = !empty($body['manual_review']) || (int)$attempts >= $maxAttempts;
-    $failureStatus = $receiptPending ? 'awaiting_receipt' : ($manualReview ? 'manual_review' : 'retry');
+    $requestedManualReview = !empty($body['manual_review']);
+    $manualReview = $requestedManualReview || (int)$attempts >= $maxAttempts;
+    $failureStatus = $requestedManualReview
+        ? 'manual_review'
+        : ($receiptPending ? 'awaiting_receipt' : ($manualReview ? 'manual_review' : 'retry'));
     $stmt = $pdo->prepare("
         UPDATE simplesvet_sale_jobs
            SET status=?, last_error=?, next_attempt_at=?, lease_token=NULL, leased_at=NULL
          WHERE id=? AND status IN ('processing','awaiting_receipt') AND lease_token=?
     ");
-    $nextAttempt = ($receiptPending && (int)$attempts < $receiptMaxAttempts) || $failureStatus === 'retry'
+    $nextAttempt = ($failureStatus === 'awaiting_receipt' && (int)$attempts < $receiptMaxAttempts)
+        || $failureStatus === 'retry'
         ? date('Y-m-d H:i:s', time() + 15 * 60)
         : null;
     $stmt->execute([
