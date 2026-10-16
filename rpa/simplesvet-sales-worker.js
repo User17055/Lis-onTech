@@ -480,13 +480,16 @@ async function waitReceiptModal(page, job) {
 }
 
 async function confirmReceipt(page, job, payment, amount) {
-  const receiptText = clean(await page.locator('body').innerText().catch(() => ''));
-  const coveredByCredit = /cr[eé]dito (?:foi )?suficiente para quitar|restar[aá] um cr[eé]dito/i.test(receiptText);
-  if (coveredByCredit) {
+  const creditCoversReceipt = async () => {
+    const receiptText = clean(await page.locator('body').innerText().catch(() => ''));
+    return /cr[eé]dito (?:foi )?suficiente para quitar|restar[aá] um cr[eé]dito/i.test(receiptText);
+  };
+  const throwCreditReview = () => {
     const error = new Error('Cliente possui credito no SimplesVet; concluir a baixa em revisao manual');
     error.manualReview = true;
     throw error;
-  }
+  };
+  if (await creditCoversReceipt()) throwCreditReview();
   const cashierSelector = env('SIMPLESVET_SALE_CASHIER_SELECTOR');
   if (cashierSelector) {
     const cashier = page.locator(cashierSelector).first();
@@ -501,7 +504,14 @@ async function confirmReceipt(page, job, payment, amount) {
       await cashier.selectOption(available[0].value);
     }
   }
-  await selectConfigured(payment, env('SIMPLESVET_SALE_PAYMENT_VALUE', 'Vindi'));
+  try {
+    await selectConfigured(payment, env('SIMPLESVET_SALE_PAYMENT_VALUE', 'Vindi'));
+  } catch (error) {
+    // Ao escolher a forma, o SimplesVet pode aplicar automaticamente um credito
+    // existente e esconder o select. Essa decisao deve ficar com o operador.
+    if (await creditCoversReceipt()) throwCreditReview();
+    throw error;
+  }
   const amountSelector = env('SIMPLESVET_SALE_RECEIVED_AMOUNT_SELECTOR');
   if (amountSelector && amount > 0) {
     await page.locator(amountSelector).first().fill(amount.toFixed(2).replace('.', ','));
