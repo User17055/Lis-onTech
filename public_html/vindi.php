@@ -114,7 +114,7 @@ $VINDI_API_BASE = cfg($cfg, 'VINDI_API_BASE', 'https://app.vindi.com.br/api/v1')
 
 $TEMPLATE_NAME = cfg($cfg, 'META_TEMPLATE_NAME');
 if ($TEMPLATE_NAME === '') {
-    $TEMPLATE_NAME = 'fatura22';
+    $TEMPLATE_NAME = 'fatura22_utility';
 }
 $TEMPLATE_LANG = cfg($cfg, 'META_TEMPLATE_LANG', 'pt_BR');
 $FIRST_DELAY_DAYS = max(7, (int) cfg($cfg, 'RECOBRANCA_FIRST_DELAY_DAYS', '7'));

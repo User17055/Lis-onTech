@@ -45,7 +45,7 @@ if ($TEMPLATE_NAME === '') {
   $TEMPLATE_NAME = cfg($cfg, 'META_TEMPLATE_REMINDER_NAME');
 }
 if ($TEMPLATE_NAME === '') {
-  $TEMPLATE_NAME = 'recobranca';
+  $TEMPLATE_NAME = 'recobranca_utility';
 }
 $TEMPLATE_LANG = cfg($cfg, 'META_TEMPLATE_LANG', 'pt_BR');
 

@@ -104,7 +104,7 @@ $META_ACCESS_TOKEN    = cfg($cfg, 'META_ACCESS_TOKEN');
 $VINDI_API_KEY  = cfg($cfg, 'VINDI_API_KEY');
 $VINDI_API_BASE = cfg($cfg, 'VINDI_API_BASE', 'https://app.vindi.com.br/api/v1');
 
-$TEMPLATE_NAME = cfg($cfg, 'META_TEMPLATE_DUE_TODAY_NAME', 'vencimento_hoje');
+$TEMPLATE_NAME = cfg($cfg, 'META_TEMPLATE_DUE_TODAY_NAME', 'vencimento_hoje_utility');
 $TEMPLATE_LANG = cfg($cfg, 'META_TEMPLATE_DUE_TODAY_LANG', cfg($cfg, 'META_TEMPLATE_LANG', 'pt_BR'));
 
 $DRY_RUN = (isset($_GET['dry_run']) && $_GET['dry_run'] === '1');

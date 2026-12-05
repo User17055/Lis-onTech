@@ -165,11 +165,11 @@ try {
     $TEMPLATE_OVERDUE_NAME = cfg($cfg, 'META_TEMPLATE_REMINDER_NAME');
   }
   if ($TEMPLATE_OVERDUE_NAME === '') {
-    $TEMPLATE_OVERDUE_NAME = 'recobranca';
+    $TEMPLATE_OVERDUE_NAME = 'recobranca_utility';
   }
   $TEMPLATE_INVOICE_NAME = cfg($cfg, 'META_TEMPLATE_NAME');
   if ($TEMPLATE_INVOICE_NAME === '') {
-    $TEMPLATE_INVOICE_NAME = 'fatura22';
+    $TEMPLATE_INVOICE_NAME = 'fatura22_utility';
   }
   $TEMPLATE_LANG        = cfg($cfg, 'META_TEMPLATE_LANG', 'pt_BR');
   $VINDI_API_KEY        = cfg($cfg, 'VINDI_API_KEY');
