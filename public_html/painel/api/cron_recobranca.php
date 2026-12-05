@@ -206,54 +206,14 @@ function vindiGetBill(int $billId, string $base, string $apiKey): ?array {
 }
 
 function extractPhoneFromBill(array $bill): ?string {
-  $c = $bill['customer'] ?? [];
-  $candidates = [
-    $c['phone_number'] ?? null,
-    $c['mobile'] ?? null,
-    $c['phone'] ?? null,
-  ];
-  if (!empty($c['phones']) && is_array($c['phones'])) {
-    $first = $c['phones'][0] ?? null;
-    if (is_array($first)) {
-      $candidates[] = $first['number'] ?? null;
-      $candidates[] = $first['phone_number'] ?? null;
-    } elseif (is_string($first)) {
-      $candidates[] = $first;
-    }
-  }
-  foreach ($candidates as $cand) {
-    if (is_string($cand) && trim($cand) !== '') return $cand;
-  }
-  return null;
+  $phone = vindiPickPhone($bill['customer'] ?? []);
+  return $phone !== '' ? $phone : null;
 }
 
 function getCustomerPhoneFromVindi(int $customerId, string $base, string $apiKey): ?string {
-  $url = rtrim($base, '/') . "/customers/" . $customerId;
-  $resp = curlGetJson($url, $apiKey);
-  if (!$resp) return null;
-  $customer = $resp['customer'] ?? $resp;
-  if (!is_array($customer)) return null;
-
-  $candidates = [
-    $customer['phone_number'] ?? null,
-    $customer['mobile'] ?? null,
-    $customer['phone'] ?? null,
-  ];
-
-  if (!empty($customer['phones']) && is_array($customer['phones'])) {
-    $first = $customer['phones'][0] ?? null;
-    if (is_array($first)) {
-      $candidates[] = $first['number'] ?? null;
-      $candidates[] = $first['phone_number'] ?? null;
-    } elseif (is_string($first)) {
-      $candidates[] = $first;
-    }
-  }
-
-  foreach ($candidates as $cand) {
-    if (is_string($cand) && trim($cand) !== '') return $cand;
-  }
-  return null;
+  $r = vindiFetchCustomerPhone($customerId, $base, $apiKey);
+  if ($r['error'] !== null) logLine("vindi customer={$customerId} consulta_falhou {$r['error']}");
+  return $r['phone'] !== '' ? $r['phone'] : null;
 }
 
 function buildBillItemsText(array $bill): string {

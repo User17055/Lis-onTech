@@ -69,32 +69,8 @@ function getCustomerFromVindi(int $customerId, string $base, string $apiKey): ?a
 }
 
 function extractPhoneFromCustomer(array $customer): ?string {
-    $candidates = [
-        $customer['phone_number'] ?? null,
-        $customer['mobile'] ?? null,
-        $customer['phone'] ?? null,
-    ];
-
-    if (!empty($customer['phones']) && is_array($customer['phones'])) {
-        $first = $customer['phones'][0] ?? null;
-        if (is_array($first)) {
-            $candidates[] = $first['number'] ?? null;
-            $candidates[] = $first['phone_number'] ?? null;
-        } elseif (is_string($first)) {
-            $candidates[] = $first;
-        }
-    }
-
-    if (!empty($customer['metadata']) && is_array($customer['metadata'])) {
-        $candidates[] = $customer['metadata']['whatsapp'] ?? null;
-        $candidates[] = $customer['metadata']['telefone'] ?? null;
-        $candidates[] = $customer['metadata']['phone'] ?? null;
-    }
-
-    foreach ($candidates as $cand) {
-        if (is_string($cand) && trim($cand) !== '') return $cand;
-    }
-    return null;
+    $phone = vindiPickPhone($customer);
+    return $phone !== '' ? $phone : null;
 }
 
 function enviarTemplateWhatsApp(
@@ -210,6 +186,7 @@ foreach ($need as $p) {
 require_once $need[0];
 require_once $need[1];
 require_once $need[2];
+require_once __DIR__ . '/../../includes/whatsapp_phone_retry.php';
 
 /* =======================
    Proteção / token

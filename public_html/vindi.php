@@ -547,13 +547,15 @@ try {
         if ($telefone_cliente === null || trim($telefone_cliente) === '') {
             if (!empty($customerId)) {
                 runLog($pdo, $runId, 'info', 'Telefone não veio no payload, buscando na Vindi.');
-                $telefone_cliente = getCustomerPhoneFromVindi((int) $customerId, $VINDI_API_BASE, $VINDI_API_KEY, $LOG_FILE);
+                $telefone_cliente = getCustomerPhoneFromVindi((int) $customerId, $VINDI_API_BASE, $VINDI_API_KEY, $LOG_FILE, $vindiErro);
                 dbg($LOG_FILE, $DEBUG, $pdo, $runId, 'PHONE_FETCHED_VINDI', ['telefone' => mask((string) $telefone_cliente)]);
             }
         }
 
         if ($telefone_cliente === null || trim($telefone_cliente) === '') {
-            $msg = "Cliente sem telefone, não enviado.";
+            $msg = !empty($vindiErro)
+                ? "Falha ao consultar telefone na Vindi ({$vindiErro}), não enviado."
+                : "Cliente sem telefone válido na Vindi, não enviado.";
             runLog($pdo, $runId, 'error', $msg);
             runMarkNotSent($pdo, $runId, $msg);
             dbg($LOG_FILE, $DEBUG, $pdo, $runId, 'NO_PHONE');
@@ -807,112 +809,21 @@ function buildBillItemsText(array $bill): string
 
 function extractPhoneFromPayload(array $bill): ?string
 {
-    $customer = $bill['customer'] ?? [];
-    if (!is_array($customer))
-        $customer = [];
-
-    $candidates = [
-        $customer['phone_number'] ?? null,
-        $customer['mobile'] ?? null,
-        $customer['phone'] ?? null,
-    ];
-
-    if (!empty($customer['phones']) && is_array($customer['phones'])) {
-        $first = $customer['phones'][0] ?? null;
-        if (is_array($first)) {
-            $candidates[] = $first['number'] ?? null;
-            $candidates[] = $first['phone_number'] ?? null;
-        } elseif (is_string($first)) {
-            $candidates[] = $first;
-        }
+    $phone = vindiPickPhone($bill['customer'] ?? []);
+    if ($phone === '') {
+        $phone = vindiPickPhone(['metadata' => $bill['metadata'] ?? null]);
     }
-
-    if (!empty($bill['metadata']) && is_array($bill['metadata'])) {
-        $candidates[] = $bill['metadata']['whatsapp'] ?? null;
-        $candidates[] = $bill['metadata']['telefone'] ?? null;
-        $candidates[] = $bill['metadata']['phone'] ?? null;
-    }
-
-    if (!empty($customer['metadata']) && is_array($customer['metadata'])) {
-        $candidates[] = $customer['metadata']['whatsapp'] ?? null;
-        $candidates[] = $customer['metadata']['telefone'] ?? null;
-        $candidates[] = $customer['metadata']['phone'] ?? null;
-    }
-
-    foreach ($candidates as $cand) {
-        if (is_string($cand) && trim($cand) !== '')
-            return $cand;
-    }
-    return null;
+    return $phone !== '' ? $phone : null;
 }
 
-function getCustomerPhoneFromVindi(int $customerId, string $base, string $apiKey, string $logFile): ?string
+function getCustomerPhoneFromVindi(int $customerId, string $base, string $apiKey, string $logFile, ?string &$error = null): ?string
 {
-    if (empty($apiKey)) {
-        logLine($logFile, "AVISO: VINDI_API_KEY não configurada.");
-        return null;
+    $r = vindiFetchCustomerPhone($customerId, $base, $apiKey);
+    $error = $r['error'];
+    if ($error !== null) {
+        logLine($logFile, "ERRO: Vindi GET /customers/{$customerId} falhou: {$error}");
     }
-
-    $url = rtrim($base, '/') . "/customers/" . $customerId;
-    $respRaw = curlGetJson($url, $apiKey);
-
-    if ($respRaw === null) {
-        logLine($logFile, "ERRO: Falha ao chamar Vindi GET /customers/{$customerId}");
-        return null;
-    }
-
-    $customer = $respRaw['customer'] ?? $respRaw;
-    if (!is_array($customer))
-        return null;
-
-    $candidates = [
-        $customer['phone_number'] ?? null,
-        $customer['mobile'] ?? null,
-        $customer['phone'] ?? null,
-    ];
-
-    if (!empty($customer['phones']) && is_array($customer['phones'])) {
-        $first = $customer['phones'][0] ?? null;
-        if (is_array($first)) {
-            $candidates[] = $first['number'] ?? null;
-            $candidates[] = $first['phone_number'] ?? null;
-        } elseif (is_string($first)) {
-            $candidates[] = $first;
-        }
-    }
-
-    if (!empty($customer['metadata']) && is_array($customer['metadata'])) {
-        $candidates[] = $customer['metadata']['whatsapp'] ?? null;
-        $candidates[] = $customer['metadata']['telefone'] ?? null;
-        $candidates[] = $customer['metadata']['phone'] ?? null;
-    }
-
-    foreach ($candidates as $cand) {
-        if (is_string($cand) && trim($cand) !== '')
-            return $cand;
-    }
-
-    return null;
-}
-
-function curlGetJson(string $url, string $apiKey): ?array
-{
-    $ch = curl_init($url);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'Accept: application/json',
-        'Authorization: Basic ' . base64_encode($apiKey . ':'),
-    ]);
-
-    $res = curl_exec($ch);
-    $http = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($res === false || $http < 200 || $http >= 300)
-        return null;
-
-    $json = json_decode($res, true);
-    return is_array($json) ? $json : null;
+    return $r['phone'] !== '' ? $r['phone'] : null;
 }
 
 function enviarTemplateWhatsApp(

@@ -173,62 +173,13 @@ function vindiGetBill(int $billId, string $base, string $apiKey): ?array {
 }
 
 function extractPhoneFromBill(array $bill): string {
-  $customer = $bill['customer'] ?? [];
-  if (!is_array($customer)) $customer = [];
-
-  $candidates = [
-    $customer['phone_number'] ?? null,
-    $customer['mobile'] ?? null,
-    $customer['phone'] ?? null,
-  ];
-
-  if (!empty($customer['phones']) && is_array($customer['phones'])) {
-    foreach ($customer['phones'] as $phone) {
-      if (is_array($phone)) {
-        $candidates[] = $phone['number'] ?? null;
-        $candidates[] = $phone['phone_number'] ?? null;
-      } elseif (is_string($phone)) {
-        $candidates[] = $phone;
-      }
-    }
-  }
-
-  foreach ($candidates as $candidate) {
-    if (is_string($candidate) && trim($candidate) !== '') return $candidate;
-  }
-  return '';
+  return vindiPickPhone($bill['customer'] ?? []);
 }
 
 function getCustomerPhoneFromVindi(int $customerId, string $base, string $apiKey): string {
-  if ($customerId <= 0) return '';
-
-  $resp = curlGetJson(rtrim($base, '/') . '/customers/' . $customerId, $apiKey);
-  if (!$resp) return '';
-
-  $customer = $resp['customer'] ?? $resp;
-  if (!is_array($customer)) return '';
-
-  $candidates = [
-    $customer['phone_number'] ?? null,
-    $customer['mobile'] ?? null,
-    $customer['phone'] ?? null,
-  ];
-
-  if (!empty($customer['phones']) && is_array($customer['phones'])) {
-    foreach ($customer['phones'] as $phone) {
-      if (is_array($phone)) {
-        $candidates[] = $phone['number'] ?? null;
-        $candidates[] = $phone['phone_number'] ?? null;
-      } elseif (is_string($phone)) {
-        $candidates[] = $phone;
-      }
-    }
-  }
-
-  foreach ($candidates as $candidate) {
-    if (is_string($candidate) && trim($candidate) !== '') return $candidate;
-  }
-  return '';
+  $r = vindiFetchCustomerPhone($customerId, $base, $apiKey);
+  if ($r['error'] !== null) logLine("vindi customer={$customerId} consulta_falhou {$r['error']}");
+  return $r['phone'];
 }
 
 function billAmountOrNull(array $bill): ?float {
